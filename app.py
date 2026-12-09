@@ -43,6 +43,17 @@ CONFIG = {
     "breakeven_buffer": 1.005,     # +0.5% 含稅保本線
 }
 
+CASH_PRESETS = [
+    100000,
+    200000,
+    300000,
+    306564,
+    500000,
+    800000,
+    1000000,
+]
+CUSTOM_CASH_OPTION = "自訂金額..."
+
 STOCK_UNIVERSE = {
     "2330.TW": ("台積電", "半導體晶圓"),
     "2303.TW": ("聯電", "半導體晶圓"),
@@ -554,16 +565,15 @@ def fetch_all_market_data():
 # ==========================================================
 st.title("📈 台股雙段順勢波段策略篩選器（v5.4 定案版）")
 
-col_b1, col_b2 = st.columns([4, 1])
+col_b1, col_b2 = st.columns([5, 1])
 with col_b1:
     st.caption(
-        """已啟用【證交所即時報價＋國泰 2.8 折精準稅費核算】，
-        每 60 秒自動刷新一次；13:15 尾盤決策前可點擊右側按鈕
-        立即抓取最新一盤。"""
+        """證交所即時報價＋國泰 2.8 折精準稅費核算（每 60 秒自動刷新）；
+        13:15 尾盤決策前可按右側按鈕立即抓取最新一盤。"""
     )
 with col_b2:
     if st.button(
-        "⚡ 立即刷新即時報價", use_container_width=True
+        "⚡ 立即刷新報價", use_container_width=True
     ):
         st.cache_data.clear()
         st.rerun()
@@ -618,15 +628,38 @@ for item in st.session_state["saved_holdings"]:
         )
 
 # ==========================================================
-# 6. 側邊欄：國泰證券交割帳戶與風控同步面板
+# 6. 側邊欄：國泰證券交割帳戶與風控同步面板（下拉式資金選單）
 # ==========================================================
 st.sidebar.header("💼 國泰證券帳戶與風控同步")
-base_cash_input = st.sidebar.number_input(
-    "帳戶原始總資金（含已投入庫存成本，元）",
-    min_value=0,
-    value=int(st.session_state["saved_base_cash"]),
-    step=1000,
+
+current_saved_cash = int(st.session_state["saved_base_cash"])
+preset_options = sorted(
+    list(set(CASH_PRESETS) | {current_saved_cash})
+) + [CUSTOM_CASH_OPTION]
+
+default_idx = preset_options.index(current_saved_cash)
+selected_cash_opt = st.sidebar.selectbox(
+    "帳戶原始總資金（含已投入庫存成本）",
+    options=preset_options,
+    index=default_idx,
+    format_func=(
+        lambda x: f"{x:,} 元"
+        if isinstance(x, int)
+        else x
+    ),
 )
+
+if isinstance(selected_cash_opt, int):
+    base_cash_input = selected_cash_opt
+else:
+    base_cash_input = int(
+        st.sidebar.number_input(
+            "輸入自訂總資金（元）",
+            min_value=0,
+            value=current_saved_cash,
+            step=1000,
+        )
+    )
 
 if base_cash_input != st.session_state["saved_base_cash"]:
     st.session_state["saved_base_cash"] = int(
@@ -645,10 +678,11 @@ total_equity = cash_avail + calc_net_stock_val
 risk_1r = total_equity * CONFIG["risk_per_trade_pct"]
 max_pos_amt = total_equity * CONFIG["max_pos_pct"]
 
-st.sidebar.markdown("---")
+st.sidebar.divider()
 c_s1, c_s2 = st.sidebar.columns(2)
-c_s1.metric("可動用交割現金", f"{cash_avail:,} 元")
-c_s2.metric("庫存預估淨現值", f"{calc_net_stock_val:,} 元")
+c_s1.metric("可動用現金", f"{cash_avail:,} 元")
+c_s2.metric("庫存淨現值", f"{calc_net_stock_val:,} 元")
+
 st.sidebar.metric(
     "帳戶預估總淨值（稅後）",
     f"{total_equity:,} 元",
@@ -658,24 +692,21 @@ st.sidebar.metric(
         else None
     ),
 )
-st.sidebar.metric(
-    "單筆最大風險 1R (1.25%)", f"{risk_1r:,.0f} 元"
-)
-st.sidebar.metric(
-    "單檔資金上限 (33%)", f"{max_pos_amt:,.0f} 元"
-)
 
-st.sidebar.markdown("---")
+c_r1, c_r2 = st.sidebar.columns(2)
+c_r1.metric("單筆 1R (1.25%)", f"{risk_1r:,.0f} 元")
+c_r2.metric("單檔上限 (33%)", f"{max_pos_amt:,.0f} 元")
+
+st.sidebar.divider()
 if auto_held_sectors:
     sec_str = ", ".join(auto_held_sectors)
-    st.sidebar.info(
-        f"""🔒 庫存已自動鎖定排除族群：{sec_str}"""
-    )
+    st.sidebar.info(f"🔒 已鎖定排除族群：{sec_str}")
 
 manual_held_sectors = st.sidebar.multiselect(
     "額外手動排除族群",
     options=ALL_SECTORS,
     default=[],
+    placeholder="選擇要排除的族群",
 )
 held_sectors = sorted(
     list(
@@ -689,6 +720,7 @@ has_holdings = (
 is_empty_account = st.sidebar.checkbox(
     "目前帳戶完全空手（啟用 Stage 1 0050 偵測）",
     value=(not has_holdings),
+    disabled=has_holdings,
 )
 if has_holdings:
     is_empty_account = False
@@ -703,9 +735,9 @@ quote_badge = (
     if live_active
     else "🟡 Yahoo 備援報價（非盤中或連線延遲）"
 )
-st.info(
-    f"""資料基準日：**{latest_dt}** ｜ {quote_badge} ｜
-    更新時間：{fetch_time} ｜ 成功載入：**{len(stock_dict)} / 100 檔**"""
+st.caption(
+    f"基準日：**{latest_dt}** ｜ {quote_badge} ｜ "
+    f"更新時間：{fetch_time} ｜ 成功載入：**{len(stock_dict)} / 100 檔**"
 )
 
 bull_switch = (
@@ -725,8 +757,6 @@ col2.metric("5MA (週線)", f"{idx['MA5']:,.2f}")
 col3.metric("10MA (雙週線)", f"{idx['MA10']:,.2f}")
 col4.metric("20MA (月線)", f"{idx['MA20']:,.2f}")
 col5.metric("60MA (季線)", f"{idx['MA60']:,.2f}")
-
-st.markdown("---")
 
 if bull_switch:
     st.success(
@@ -838,10 +868,10 @@ with st.expander(
                 停損智慧單設 **{wave_low_etf:.2f} 元**。"""
             )
         else:
-            st.write(
-                f"""目前狀態：訊號 A（破底翻站回）= `{sig_a}` ｜
-                訊號 B（連2日不破低站上5MA）= `{sig_b}`。
-                未同時滿足空手與破底翻條件，維持觀望。"""
+            st.caption(
+                f"目前狀態：訊號 A（破底翻站回）= `{sig_a}` ｜ "
+                f"訊號 B（連2日不破低站上5MA）= `{sig_b}`。"
+                "未同時滿足空手與破底翻條件，維持觀望。"
             )
 
 # --- Stage 2 100檔候選股掃描 ---
@@ -971,9 +1001,7 @@ if passed_rows:
         .sort_values(by="_roc_sort", ascending=False)
         .drop(columns=["_roc_sort"])
     )
-    st.markdown(
-        "#### ✅ 完全通過五道濾網之合格候選股"
-    )
+    st.markdown("#### ✅ 完全通過五道濾網之合格候選股")
     if not bull_switch:
         st.warning(
             """⚠️ 注意：目前大盤為紅燈關閉狀態，
@@ -1006,13 +1034,12 @@ if watch_rows:
 # ==========================================================
 # 8. 第三階段（Stage 3）：既有庫存出場檢核＋精準稅費＋平倉入帳
 # ==========================================================
-st.markdown("---")
 with st.expander(
     "⚖️ 第三階段（Stage 3）：既有庫存出場檢核與稅費試算",
     expanded=True,
 ):
     st.caption(
-        """只需輸入「股票代號、買進均價、目前持有股數」，
+        """輸入「股票代號、買進均價、目前持有股數」，
         系統會自動計入 2.8 折手續費與證交稅（個股 0.3% / ETF 0.1%），
         並同步更新左側現金與淨值。"""
     )
@@ -1329,33 +1356,35 @@ with st.expander(
         st.markdown(
             "##### 💰 賣出平倉入帳（自動扣 2.8 折手續費＋證交稅）"
         )
+        hold_opts = [
+            f"{h['代號']} ({h['目前持有股數']}股 @ {h['買進均價']})"
+            for h in st.session_state["saved_holdings"]
+        ]
+        sel_i = st.selectbox(
+            "選擇賣出庫存",
+            options=list(range(len(hold_opts))),
+            format_func=lambda i: hold_opts[i],
+            key="settle_sel_idx",
+        )
+        tgt_h = st.session_state["saved_holdings"][sel_i]
+
         with st.form("settle_sell_form"):
-            sc1, sc2, sc3, sc4 = st.columns([2, 2, 2, 2])
-            hold_opts = [
-                f"{h['代號']} ({h['目前持有股數']}股 @ {h['買進均價']})"
-                for h in st.session_state["saved_holdings"]
-            ]
-            sel_i = sc1.selectbox(
-                "選擇賣出庫存",
-                options=list(range(len(hold_opts))),
-                format_func=lambda i: hold_opts[i],
-            )
-            tgt_h = st.session_state["saved_holdings"][sel_i]
-            sell_sh_in = sc2.number_input(
+            sc1, sc2, sc3 = st.columns([2, 2, 2])
+            sell_sh_in = sc1.number_input(
                 "賣出股數",
                 min_value=1,
                 max_value=int(tgt_h["目前持有股數"]),
                 value=int(tgt_h["目前持有股數"]),
                 step=1,
             )
-            sell_px_in = sc3.number_input(
+            sell_px_in = sc2.number_input(
                 "實際賣出成交價",
                 min_value=0.01,
                 value=float(tgt_h["買進均價"]),
                 step=0.05,
                 format="%.2f",
             )
-            settle_btn = sc4.form_submit_button(
+            settle_btn = sc3.form_submit_button(
                 "確認賣出並入帳現金",
                 use_container_width=True,
             )
