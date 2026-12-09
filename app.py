@@ -26,6 +26,7 @@ CONFIG = {
     "tax_fee_buffer": 0.0038,      # 雙邊稅費緩衝 0.38%
     "etf_target_alloc_pct": 0.80,  # 0050 標準配置 80%
     "etf_max_stop_pct": 0.05,      # 0050 停損降載門檻 5%
+    "breakeven_buffer": 1.005,     # +0.5% 含稅保本線（破5MA賣一半後啟用）
 }
 
 STOCK_UNIVERSE = {
@@ -284,7 +285,7 @@ with st.expander("🛡️ 第一階段（Stage 1）：空頭破底翻 0050 代�
         else:
             st.write(f"目前狀態：訊號 A（破底翻站回）= `{sig_a}` ｜ 訊號 B（連2日不破低站上5MA）= `{sig_b}`。未同時滿足空手與破底翻條件，維持觀望。")
 
-# --- Stage 2 60檔候選股掃描 ---
+# --- Stage 2 100檔候選股掃描 ---
 st.subheader("🎯 第二階段（Stage 2）：100 檔主流標的五道濾網掃描")
 
 passed_rows = []
@@ -352,3 +353,111 @@ if watch_rows:
     df_watch = pd.DataFrame(watch_rows).sort_values(by="_roc_sort", ascending=False).drop(columns=["_roc_sort"])
     with st.expander(f"👀 準候選觀察池（已通過均線/量能/乖離濾網，僅差收黑或停損距離，共 {len(df_watch)} 檔）"):
         st.dataframe(df_watch, use_container_width=True, hide_index=True)
+
+# ==============================================================================
+# 6. 第三階段（Stage 3）：既有庫存出場檢核（破 5 日出一半、破 10 日全出）
+# ==============================================================================
+st.markdown("---")
+with st.expander("⚖️ 第三階段（Stage 3）：既有庫存出場檢核（破 5 日出一半、破 10 日全出）", expanded=(stock_val > 0)):
+    st.caption("規則：未達 +1R 嚴守初始停損；曾達 +1R 後，13:15 收盤跌破 5MA 賣出一半，剩餘半倉底線上移至 +0.5% 保本線，收盤跌破 10MA（或觸及保本線）全數出清。")
+
+    default_holdings = pd.DataFrame([
+        {
+            "代號": "2330",
+            "買進價": 0.0,
+            "持有股數": 0,
+            "初始停損價": 0.0,
+            "買進後最高收盤價": 0.0,
+            "已破5MA賣一半": False,
+        }
+    ])
+
+    edited_holdings = st.data_editor(
+        default_holdings,
+        num_rows="dynamic",
+        use_container_width=True,
+        hide_index=True,
+        column_config={
+            "代號": st.column_config.TextColumn("股票代號 (如 2330)", required=True),
+            "買進價": st.column_config.NumberColumn("買進均價", min_value=0.0, format="%.2f"),
+            "持有股數": st.column_config.NumberColumn("目前持有股數", min_value=0, step=1),
+            "初始停損價": st.column_config.NumberColumn("初始停損價", min_value=0.0, format="%.2f"),
+            "買進後最高收盤價": st.column_config.NumberColumn("買進後最高收盤價", min_value=0.0, format="%.2f"),
+            "已破5MA賣一半": st.column_config.CheckboxColumn("已破5MA賣一半"),
+        },
+        key="stage3_holdings_editor",
+    )
+
+    exit_results = []
+    for _, hrow in edited_holdings.iterrows():
+        raw_code = str(hrow.get("代號", "")).strip().replace(".TW", "").replace(".TWO", "")
+        buy_p = float(hrow.get("買進價") or 0.0)
+        shares = int(hrow.get("持有股數") or 0)
+        init_stp = float(hrow.get("初始停損價") or 0.0)
+        peak_p = float(hrow.get("買進後最高收盤價") or 0.0)
+        half_sold = bool(hrow.get("已破5MA賣一半", False))
+
+        if not raw_code or buy_p <= 0 or shares <= 0 or init_stp <= 0:
+            continue
+
+        matched_ticker = next((t for t in stock_dict if t.startswith(raw_code + ".")), None)
+        if matched_ticker is None:
+            exit_results.append({
+                "代號": raw_code,
+                "名稱": "非100檔觀察池",
+                "13:15現價": "-",
+                "5MA": "-",
+                "10MA": "-",
+                "最高獲利(R)": "-",
+                "當下防守底線": f"{init_stp:.2f}",
+                "13:15操作指令": "⚠️ 此代號不在100檔觀察池內，請人工核對 5MA / 10MA",
+            })
+            continue
+
+        s_name, _ = STOCK_UNIVERSE[matched_ticker]
+        sr = stock_dict[matched_ticker].iloc[-1]
+        curr_c = float(sr["Close"])
+        ma5 = float(sr["MA5"])
+        ma10 = float(sr["MA10"])
+
+        rps = buy_p - init_stp
+        eff_peak = max(peak_p, curr_c)
+        max_r = (eff_peak - buy_p) / rps if rps > 0 else 0.0
+        be_price = round(buy_p * CONFIG["breakeven_buffer"], 2)
+
+        if not half_sold:
+            floor_price = init_stp
+            if curr_c < init_stp:
+                action = f"🚨 觸發初始停損（跌破 {init_stp:.2f}）：13:15 全數賣出 {shares} 股"
+            elif max_r >= 1.0 and curr_c < ma10:
+                action = f"🚨 達 +1R 且跌破 10MA（{ma10:.2f}）：13:15 直接全數賣出 {shares} 股"
+            elif max_r >= 1.0 and curr_c < ma5 and shares >= 2:
+                sell_half = shares // 2
+                rem_shares = shares - sell_half
+                action = f"⚡ 達 +1R 且跌破 5MA（{ma5:.2f}）：13:15 賣出一半 {sell_half} 股；剩餘 {rem_shares} 股明日盤前掛 {be_price:.2f} 元保本智慧單"
+            elif max_r >= 1.0:
+                action = f"🟢 已達 +{max_r:.2f}R（未破 5MA）：全倉續抱，盤中不掛保本單，收盤破 5MA（{ma5:.2f}）再出一半"
+            else:
+                action = f"🛡️ 初始防守期（最高 +{max_r:.2f}R，未達 +1R）：13:15 嚴守停損價 {init_stp:.2f} 元"
+        else:
+            floor_price = max(init_stp, be_price)
+            if curr_c < floor_price:
+                action = f"🚨 觸及保本停利底線（{floor_price:.2f}）：剩餘 {shares} 股全數出清"
+            elif curr_c < ma10:
+                action = f"🚨 跌破 10MA（{ma10:.2f}）：13:15 剩餘 {shares} 股全數出清"
+            else:
+                action = f"🟢 半倉鎖利續抱：盤前掛 {floor_price:.2f} 元保本單，13:15 守 10MA（{ma10:.2f}）"
+
+        exit_results.append({
+            "代號": raw_code,
+            "名稱": s_name,
+            "13:15現價": round(curr_c, 2),
+            "5MA": round(ma5, 2),
+            "10MA": round(ma10, 2),
+            "最高獲利(R)": f"+{max_r:.2f}R" if max_r >= 0 else f"{max_r:.2f}R",
+            "當下防守底線": f"{floor_price:.2f}",
+            "13:15操作指令": action,
+        })
+
+    if exit_results:
+        st.dataframe(pd.DataFrame(exit_results), use_container_width=True, hide_index=True)
