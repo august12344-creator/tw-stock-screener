@@ -359,16 +359,13 @@ if watch_rows:
 # ==============================================================================
 st.markdown("---")
 with st.expander("⚖️ 第三階段（Stage 3）：既有庫存出場檢核（破 5 日出一半、破 10 日全出）", expanded=(stock_val > 0)):
-    st.caption("規則：未達 +1R 嚴守初始停損；曾達 +1R 後，13:15 收盤跌破 5MA 賣出一半，剩餘半倉底線上移至 +0.5% 保本線，收盤跌破 10MA（或觸及保本線）全數出清。")
+    st.caption("只需輸入「股票代號、買進均價、目前持有股數」，系統會自動回溯歷史走勢換算初始停損價、買進後最高價與是否已觸發破 5MA 減碼。")
 
     default_holdings = pd.DataFrame([
         {
             "代號": "2330",
-            "買進價": 0.0,
-            "持有股數": 0,
-            "初始停損價": 0.0,
-            "買進後最高收盤價": 0.0,
-            "已破5MA賣一半": False,
+            "買進均價": 0.0,
+            "目前持有股數": 0,
         }
     ])
 
@@ -379,11 +376,8 @@ with st.expander("⚖️ 第三階段（Stage 3）：既有庫存出場檢核（
         hide_index=True,
         column_config={
             "代號": st.column_config.TextColumn("股票代號 (如 2330)", required=True),
-            "買進價": st.column_config.NumberColumn("買進均價", min_value=0.0, format="%.2f"),
-            "持有股數": st.column_config.NumberColumn("目前持有股數", min_value=0, step=1),
-            "初始停損價": st.column_config.NumberColumn("初始停損價", min_value=0.0, format="%.2f"),
-            "買進後最高收盤價": st.column_config.NumberColumn("買進後最高收盤價", min_value=0.0, format="%.2f"),
-            "已破5MA賣一半": st.column_config.CheckboxColumn("已破5MA賣一半"),
+            "買進均價": st.column_config.NumberColumn("買進均價", min_value=0.0, format="%.2f"),
+            "目前持有股數": st.column_config.NumberColumn("目前持有股數", min_value=0, step=1),
         },
         key="stage3_holdings_editor",
     )
@@ -391,41 +385,73 @@ with st.expander("⚖️ 第三階段（Stage 3）：既有庫存出場檢核（
     exit_results = []
     for _, hrow in edited_holdings.iterrows():
         raw_code = str(hrow.get("代號", "")).strip().replace(".TW", "").replace(".TWO", "")
-        buy_p = float(hrow.get("買進價") or 0.0)
-        shares = int(hrow.get("持有股數") or 0)
-        init_stp = float(hrow.get("初始停損價") or 0.0)
-        peak_p = float(hrow.get("買進後最高收盤價") or 0.0)
-        half_sold = bool(hrow.get("已破5MA賣一半", False))
+        buy_p = float(hrow.get("買進均價") or 0.0)
+        shares = int(hrow.get("目前持有股數") or 0)
 
-        if not raw_code or buy_p <= 0 or shares <= 0 or init_stp <= 0:
+        if not raw_code or buy_p <= 0 or shares <= 0:
             continue
 
         matched_ticker = next((t for t in stock_dict if t.startswith(raw_code + ".")), None)
         if matched_ticker is None:
+            fallback_stop = round(buy_p * 0.95, 2)
             exit_results.append({
                 "代號": raw_code,
                 "名稱": "非100檔觀察池",
-                "13:15現價": "-",
-                "5MA": "-",
-                "10MA": "-",
+                "推算進場日": "-",
+                "自動初始停損": f"{fallback_stop:.2f}",
+                "買進後最高價": "-",
                 "最高獲利(R)": "-",
-                "當下防守底線": f"{init_stp:.2f}",
+                "13:15現價": "-",
+                "5MA / 10MA": "-",
+                "當下防守底線": f"{fallback_stop:.2f}",
                 "13:15操作指令": "⚠️ 此代號不在100檔觀察池內，請人工核對 5MA / 10MA",
             })
             continue
 
         s_name, _ = STOCK_UNIVERSE[matched_ticker]
-        sr = stock_dict[matched_ticker].iloc[-1]
+        sdf = stock_dict[matched_ticker]
+        sr = sdf.iloc[-1]
         curr_c = float(sr["Close"])
         ma5 = float(sr["MA5"])
         ma10 = float(sr["MA10"])
 
+        # 1. 自動回溯推算進場日（近60日內盤中價位包含買進均價的最近交易日）
+        recent_sdf = sdf.tail(60)
+        in_range = recent_sdf[(recent_sdf["Low"] <= buy_p) & (recent_sdf["High"] >= buy_p)]
+        if not in_range.empty:
+            entry_dt = in_range.index[-1]
+        else:
+            entry_dt = (recent_sdf["Close"] - buy_p).abs().idxmin()
+
+        # 2. 自動換算進場當日之初始停損價 max(Low_5d, MA20)
+        entry_row = sdf.loc[entry_dt]
+        raw_stop = max(float(entry_row["Low_5d"]), float(entry_row["MA20"]))
+        if pd.isna(raw_stop) or raw_stop >= buy_p * 0.985:
+            init_stp = round(buy_p * 0.95, 2)
+        else:
+            init_stp = round(raw_stop, 2)
+
+        # 3. 自動統計進場後最高收盤價與最高 R 倍數
+        post_df = sdf.loc[entry_dt:]
+        peak_p = float(post_df["Close"].max())
         rps = buy_p - init_stp
-        eff_peak = max(peak_p, curr_c)
-        max_r = (eff_peak - buy_p) / rps if rps > 0 else 0.0
+        max_r = (peak_p - buy_p) / rps if rps > 0 else 0.0
         be_price = round(buy_p * CONFIG["breakeven_buffer"], 2)
 
-        if not half_sold:
+        # 4. 自動回溯進場後至昨日為止，是否已曾達 +1R 後收盤跌破 5MA
+        auto_half_sold = False
+        half_trigger_dt = None
+        running_max_r = 0.0
+        if len(post_df) > 1:
+            for dt_idx, brow in post_df.iloc[:-1].iterrows():
+                if dt_idx > entry_dt and running_max_r >= 1.0 and float(brow["Close"]) < float(brow["MA5"]):
+                    auto_half_sold = True
+                    half_trigger_dt = dt_idx.strftime("%m/%d")
+                    break
+                bar_r = (float(brow["Close"]) - buy_p) / rps if rps > 0 else 0.0
+                running_max_r = max(running_max_r, bar_r)
+
+        if not auto_half_sold:
             floor_price = init_stp
             if curr_c < init_stp:
                 action = f"🚨 觸發初始停損（跌破 {init_stp:.2f}）：13:15 全數賣出 {shares} 股"
@@ -434,7 +460,7 @@ with st.expander("⚖️ 第三階段（Stage 3）：既有庫存出場檢核（
             elif max_r >= 1.0 and curr_c < ma5 and shares >= 2:
                 sell_half = shares // 2
                 rem_shares = shares - sell_half
-                action = f"⚡ 達 +1R 且跌破 5MA（{ma5:.2f}）：13:15 賣出一半 {sell_half} 股；剩餘 {rem_shares} 股明日盤前掛 {be_price:.2f} 元保本智慧單"
+                action = f"⚡ 達 +1R 且今日跌破 5MA（{ma5:.2f}）：13:15 賣出一半 {sell_half} 股；剩餘 {rem_shares} 股明日盤前掛 {be_price:.2f} 元保本智慧單"
             elif max_r >= 1.0:
                 action = f"🟢 已達 +{max_r:.2f}R（未破 5MA）：全倉續抱，盤中不掛保本單，收盤破 5MA（{ma5:.2f}）再出一半"
             else:
@@ -446,15 +472,17 @@ with st.expander("⚖️ 第三階段（Stage 3）：既有庫存出場檢核（
             elif curr_c < ma10:
                 action = f"🚨 跌破 10MA（{ma10:.2f}）：13:15 剩餘 {shares} 股全數出清"
             else:
-                action = f"🟢 半倉鎖利續抱：盤前掛 {floor_price:.2f} 元保本單，13:15 守 10MA（{ma10:.2f}）"
+                action = f"🟢 半倉鎖利續抱（{half_trigger_dt} 已觸發破 5MA 減碼）：盤前掛 {floor_price:.2f} 元保本單，13:15 守 10MA（{ma10:.2f}）"
 
         exit_results.append({
             "代號": raw_code,
             "名稱": s_name,
-            "13:15現價": round(curr_c, 2),
-            "5MA": round(ma5, 2),
-            "10MA": round(ma10, 2),
+            "推算進場日": entry_dt.strftime("%Y-%m-%d"),
+            "自動初始停損": round(init_stp, 2),
+            "買進後最高價": round(peak_p, 2),
             "最高獲利(R)": f"+{max_r:.2f}R" if max_r >= 0 else f"{max_r:.2f}R",
+            "13:15現價": round(curr_c, 2),
+            "5MA / 10MA": f"{ma5:.2f} / {ma10:.2f}",
             "當下防守底線": f"{floor_price:.2f}",
             "13:15操作指令": action,
         })
