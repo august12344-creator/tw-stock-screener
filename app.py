@@ -16,13 +16,123 @@ urllib3.disable_warnings(
 )
 
 # ==========================================================
-# 1. 網頁基本設定與策略常數（國泰證券 2.8 折精準費率）
+# 1. 網頁基本設定、深色看盤終端 CSS 與策略常數
 # ==========================================================
 st.set_page_config(
-    page_title="台股波段策略篩選器（含損益表與帳本）",
+    page_title="台股波段策略看盤終端 v5.5",
     page_icon="📈",
     layout="wide",
+    initial_sidebar_state="expanded",
 )
+
+
+def inject_terminal_css():
+    st.markdown(
+        """
+        <style>
+        /* 全局深色看盤終端配色與字體等寬對齊 */
+        .stApp {
+            background-color: #0E1117;
+            color: #E6EDF3;
+        }
+        .block-container {
+            padding-top: 1.2rem;
+            padding-bottom: 2rem;
+            max-width: 1480px;
+        }
+        /* 等寬數字對齊（報價、損益、均線不跳動） */
+        [data-testid="stMetricValue"],
+        [data-testid="stMetricDelta"],
+        [data-testid="stDataFrame"] {
+            font-variant-numeric: tabular-nums;
+        }
+        /* 指標卡片微邊框質感 */
+        [data-testid="stMetric"] {
+            background-color: #161B22;
+            border: 1px solid #2A313D;
+            border-radius: 8px;
+            padding: 12px 14px;
+            box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25);
+        }
+        [data-testid="stMetricLabel"] {
+            font-size: 0.82rem;
+            color: #8B949E;
+            font-weight: 500;
+        }
+        [data-testid="stMetricValue"] {
+            font-size: 1.38rem;
+            font-weight: 700;
+        }
+        /* 頂部即時狀態列（Terminal HUD Strip） */
+        .terminal-status-bar {
+            background: linear-gradient(90deg, #161B22 0%, #1C2331 100%);
+            border: 1px solid #2A313D;
+            border-left: 4px solid #3B82F6;
+            border-radius: 6px;
+            padding: 8px 14px;
+            margin-bottom: 12px;
+            font-size: 0.86rem;
+            color: #C9D1D9;
+            display: flex;
+            flex-wrap: wrap;
+            gap: 14px;
+            align-items: center;
+        }
+        .terminal-badge-live {
+            background-color: rgba(239, 68, 68, 0.16);
+            color: #FF6B6B;
+            border: 1px solid rgba(239, 68, 68, 0.4);
+            padding: 2px 8px;
+            border-radius: 4px;
+            font-weight: 600;
+        }
+        .terminal-badge-delay {
+            background-color: rgba(234, 179, 8, 0.16);
+            color: #FACC15;
+            border: 1px solid rgba(234, 179, 8, 0.4);
+            padding: 2px 8px;
+            border-radius: 4px;
+            font-weight: 600;
+        }
+        /* 主分頁導覽列強化 */
+        .stTabs [data-baseweb="tab-list"] {
+            gap: 8px;
+            background-color: #161B22;
+            padding: 6px;
+            border-radius: 8px;
+            border: 1px solid #2A313D;
+        }
+        .stTabs [data-baseweb="tab"] {
+            height: 38px;
+            border-radius: 6px;
+            padding: 0 18px;
+            font-weight: 600;
+            color: #8B949E;
+        }
+        .stTabs [aria-selected="true"] {
+            background-color: #21262D !important;
+            color: #F0F6FC !important;
+            border-bottom: 2px solid #FF4B4B !important;
+        }
+        /* 側邊欄緊湊化 */
+        [data-testid="stSidebar"] {
+            background-color: #131720;
+            border-right: 1px solid #2A313D;
+        }
+        [data-testid="stSidebar"] [data-testid="stMetric"] {
+            padding: 9px 11px;
+            background-color: #191F2C;
+        }
+        [data-testid="stSidebar"] [data-testid="stMetricValue"] {
+            font-size: 1.15rem;
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+inject_terminal_css()
 
 TW_TZ = datetime.timezone(datetime.timedelta(hours=8))
 
@@ -643,7 +753,6 @@ def fetch_twse_realtime_quotes(
         elif t.endswith(".TWO"):
             channels.append(f"otc_{c}.two")
 
-    # 針對非 200 檔觀察池之庫存/交易個股，同時查詢上市與上櫃以自動取得中文股名與即時價
     if extra_codes:
         for raw_c in extra_codes:
             c = strip_suffix(raw_c)
@@ -952,24 +1061,94 @@ def fetch_all_market_data(extra_codes_tuple: tuple = ()):
     )
 
 
-# ==========================================================
-# 5. 主標題與行情載入
-# ==========================================================
-st.title("📈 台股雙段順勢波段策略篩選器（v5.5 損益帳本版）")
+@st.cache_data(ttl=60)
+def scan_universe_technical(fetch_time_key: str, _stock_dict: dict):
+    """獨立快取 200 檔技術指標初篩，避免互動操作時重複遍歷全市場"""
+    raw_passed = []
+    raw_watch = []
 
-col_b1, col_b2 = st.columns([4, 1])
-with col_b1:
-    st.caption(
-        """已啟用【證交所即時報價＋國泰 2.8 折精準稅費＋損益總表與買賣明細帳本】，
-        每 60 秒自動刷新；13:15 尾盤決策前可點擊右側按鈕立即更新。"""
-    )
-with col_b2:
-    if st.button(
-        "⚡ 立即刷新即時報價", use_container_width=True
-    ):
-        st.cache_data.clear()
-        st.rerun()
+    for ticker, sdf in _stock_dict.items():
+        name, sector = STOCK_UNIVERSE[ticker]
+        r = sdf.iloc[-1]
+        if pd.isna(r["MA60"]) or pd.isna(r["MA20_5d_ago"]):
+            continue
 
+        f1 = (
+            (r["Close"] > r["MA60"])
+            and (r["Close"] > r["MA5"])
+            and (r["Close"] > r["MA10"])
+            and (r["Close"] > r["MA20"])
+        )
+        f2 = r["MA20"] > r["MA20_5d_ago"]
+        f3 = r["Vol_MA20"] >= CONFIG["min_avg_vol_shares"]
+        f4 = (
+            (0 <= r["Bias_10"] <= CONFIG["max_bias_10ma"])
+            and (0 <= r["Bias_60"] <= CONFIG["max_bias_60ma"])
+        )
+
+        if not (f1 and f2 and f3 and f4):
+            continue
+
+        close_px = float(r["Close"])
+        prev_px = float(r["Prev_Close"])
+        daily_chg = (
+            (close_px - prev_px) / prev_px
+            if prev_px > 0
+            else 0.0
+        )
+        kline_label = classify_kline(
+            float(r["Open"]),
+            float(r["High"]),
+            float(r["Low"]),
+            close_px,
+            prev_px,
+        )
+        is_black_k = (
+            (close_px < float(r["Open"]))
+            and (daily_chg > -0.095)
+        )
+        not_limit_move = -0.095 < daily_chg < 0.095
+
+        init_stop = float(max(r["Low_5d"], r["MA20"]))
+        stop_dist_pct = (close_px - init_stop) / close_px
+        valid_stop = (
+            (
+                CONFIG["min_stop_pct"]
+                <= stop_dist_pct
+                <= CONFIG["max_stop_pct"]
+            )
+            and (close_px >= init_stop)
+        )
+
+        base_item = {
+            "代號": strip_suffix(ticker),
+            "名稱": name,
+            "所屬族群": sector,
+            "最新成交價": round(close_px, 2),
+            "當日漲跌幅(%)": round(daily_chg * 100, 2),
+            "當日K線型態": kline_label,
+            "20日ROC(%)": round(float(r["ROC_20"]) * 100, 2),
+            "10MA乖離(%)": round(float(r["Bias_10"]) * 100, 2),
+            "60MA乖離(%)": round(float(r["Bias_60"]) * 100, 2),
+            "20日均量(張)": int(r["Vol_MA20"] // 1000),
+            "初始停損價": round(init_stop, 2),
+            "停損距離(%)": round(stop_dist_pct * 100, 2),
+            "_raw_close": close_px,
+            "_raw_stop": init_stop,
+            "_raw_roc": float(r["ROC_20"]),
+        }
+
+        if is_black_k and not_limit_move and valid_stop:
+            raw_passed.append(base_item)
+        else:
+            raw_watch.append(base_item)
+
+    return raw_passed, raw_watch
+
+
+# ==========================================================
+# 5. 行情載入與庫存即時估值
+# ==========================================================
 extra_codes_set = set()
 for item in st.session_state["saved_holdings"]:
     if item.get("代號"):
@@ -1076,10 +1255,11 @@ for item in st.session_state["saved_holdings"]:
             "稅後報酬率(%)": round(u_roi, 2),
         })
 
+
 # ==========================================================
-# 6. 側邊欄：國泰證券交割帳戶、風控同步與資料備份匯出
+# 6. 側邊欄：國泰證券交割帳戶與風控同步（精簡聚焦交易風控）
 # ==========================================================
-st.sidebar.header("💼 國泰證券帳戶與風控同步")
+st.sidebar.markdown("### 💼 帳戶資金與風控參數")
 base_cash_input = st.sidebar.number_input(
     "帳戶原始總資金（含已投入庫存成本，元）",
     min_value=0,
@@ -1105,32 +1285,29 @@ total_equity = cash_avail + calc_net_stock_val
 risk_1r = total_equity * CONFIG["risk_per_trade_pct"]
 max_pos_amt = total_equity * CONFIG["max_pos_pct"]
 
-st.sidebar.markdown("---")
-c_s1, c_s2 = st.sidebar.columns(2)
-c_s1.metric("可動用交割現金", f"{cash_avail:,} 元")
-c_s2.metric("庫存預估淨現值", f"{calc_net_stock_val:,} 元")
 st.sidebar.metric(
     "帳戶預估總淨值（稅後）",
     f"{total_equity:,} 元",
     delta=(
-        f"未實現淨損益 {calc_unrealized_net_pnl:+,} 元"
+        f"{calc_unrealized_net_pnl:+,} 元 (未實現)"
         if total_buy_cost > 0
         else None
     ),
+    delta_color="inverse",
 )
-st.sidebar.metric(
-    "單筆最大風險 1R (1.25%)", f"{risk_1r:,.0f} 元"
-)
-st.sidebar.metric(
-    "單檔資金上限 (33%)", f"{max_pos_amt:,.0f} 元"
-)
+c_s1, c_s2 = st.sidebar.columns(2)
+c_s1.metric("可動用現金", f"{cash_avail:,}")
+c_s2.metric("庫存淨現值", f"{calc_net_stock_val:,}")
+
+c_r1, c_r2 = st.sidebar.columns(2)
+c_r1.metric("單筆 1R (1.25%)", f"{risk_1r:,.0f}")
+c_r2.metric("單檔上限 (33%)", f"{max_pos_amt:,.0f}")
 
 st.sidebar.markdown("---")
+st.sidebar.markdown("### 🛡️ 族群與空手風控")
 if auto_held_sectors:
-    sec_str = ", ".join(auto_held_sectors)
-    st.sidebar.info(
-        f"""🔒 庫存已自動鎖定排除族群：{sec_str}"""
-    )
+    sec_str = "、".join(auto_held_sectors)
+    st.sidebar.caption(f"🔒 庫存已自動鎖定排除：{sec_str}")
 
 manual_held_sectors = st.sidebar.multiselect(
     "額外手動排除族群",
@@ -1147,91 +1324,54 @@ has_holdings = (
     len(st.session_state["saved_holdings"]) > 0
 )
 is_empty_account = st.sidebar.checkbox(
-    "目前帳戶完全空手（啟用 Stage 1 0050 偵測）",
+    "目前完全空手（啟用 Stage 1 0050 偵測）",
     value=(not has_holdings),
 )
 if has_holdings:
     is_empty_account = False
 
-# --- 側邊欄：買賣資料與帳務備份還原 ---
-st.sidebar.markdown("---")
-st.sidebar.subheader("💾 買賣資料備份與匯出")
 
-backup_payload = json.dumps(
-    {
-        "base_cash": int(st.session_state["saved_base_cash"]),
-        "holdings": st.session_state["saved_holdings"],
-        "trade_history": st.session_state["trade_history"],
-    },
-    ensure_ascii=False,
-    indent=2,
-)
-st.sidebar.download_button(
-    "📥 下載完整帳務備份 (.json)",
-    data=backup_payload.encode("utf-8"),
-    file_name=f"portfolio_backup_{datetime.datetime.now(TW_TZ).strftime('%Y%m%d')}.json",
-    mime="application/json",
-    use_container_width=True,
-)
-
-if st.session_state["trade_history"]:
-    csv_bytes = (
-        pd.DataFrame(st.session_state["trade_history"])
-        .to_csv(index=False)
-        .encode("utf-8-sig")
+# ==========================================================
+# 7. 頂部常駐決策看板（Terminal HUD + 大盤多空燈號）
+# ==========================================================
+hdr_c1, hdr_c2 = st.columns([5, 1])
+with hdr_c1:
+    st.markdown(
+        "## 📈 台股雙段順勢波段策略終端 `v5.5`"
     )
-    st.sidebar.download_button(
-        "📊 匯出買賣損益明細 (.csv)",
-        data=csv_bytes,
-        file_name=f"trade_pnl_{datetime.datetime.now(TW_TZ).strftime('%Y%m%d')}.csv",
-        mime="text/csv",
-        use_container_width=True,
-    )
-
-uploaded_backup = st.sidebar.file_uploader(
-    "📤 匯入還原備份檔 (.json)",
-    type=["json"],
-    key="restore_json_uploader",
-)
-if uploaded_backup is not None:
-    if st.sidebar.button(
-        "✅ 確認覆蓋還原備份資料", use_container_width=True
+with hdr_c2:
+    st.write("")
+    if st.button(
+        "⚡ 刷新即時報價", use_container_width=True
     ):
-        try:
-            restored = json.loads(
-                uploaded_backup.getvalue().decode("utf-8")
-            )
-            r_cash = int(restored.get("base_cash", 306564))
-            r_hold = restored.get("holdings", [])
-            r_hist = restored.get("trade_history", [])
-            st.session_state["saved_base_cash"] = r_cash
-            st.session_state["saved_holdings"] = r_hold
-            st.session_state["trade_history"] = r_hist
-            st.session_state["editor_version"] += 1
-            persist_state(r_cash, r_hold, r_hist)
-            st.rerun()
-        except Exception as err:
-            st.sidebar.error(f"備份檔格式錯誤：{err}")
+        st.cache_data.clear()
+        st.rerun()
 
-# ==========================================================
-# 7. 主畫面：報價來源狀態、大盤燈號與雙階段篩選結果
-# ==========================================================
 latest_dt = taiex.index[-1].strftime("%Y-%m-%d")
 idx = taiex.iloc[-1]
-quote_badge = (
-    f"🟢 證交所即時盤中報價（{live_tick_time}）"
+
+badge_html = (
+    f"<span class='terminal-badge-live'>● 證交所即時盤中 ({live_tick_time})</span>"
     if live_active
-    else "🟡 證交所盤後／備援報價（非盤中或連線延遲）"
+    else "<span class='terminal-badge-delay'>● 證交所盤後／備援報價</span>"
 )
-missing_note = (
-    f" ｜ ⚠️ 未載入：{', '.join(missing_list)}"
+missing_html = (
+    f"<span>⚠️ 未載入：{', '.join(missing_list)}</span>"
     if missing_list
     else ""
 )
-st.info(
-    f"""資料基準日：**{latest_dt}** ｜ {quote_badge} ｜
-    更新時間：{fetch_time} ｜
-    成功載入：**{len(stock_dict)} / {TOTAL_UNIVERSE} 檔**{missing_note}"""
+st.markdown(
+    f"""
+    <div class="terminal-status-bar">
+        {badge_html}
+        <span>📅 基準日：<b>{latest_dt}</b></span>
+        <span>🕒 更新：<b>{fetch_time}</b></span>
+        <span>📡 觀察池：<b>{len(stock_dict)} / {TOTAL_UNIVERSE} 檔</b></span>
+        <span>🧾 費率：<b>國泰 2.8 折精算</b></span>
+        {missing_html}
+    </div>
+    """,
+    unsafe_allow_html=True,
 )
 
 bull_switch = (
@@ -1250,302 +1390,748 @@ idx_chg_pct = (
 
 col1, col2, col3, col4, col5 = st.columns(5)
 col1.metric(
-    "加權指數",
+    "加權指數 TAIEX",
     f"{idx['Close']:,.2f}",
     f"{idx_chg:+.2f} ({idx_chg_pct:+.2f}%)",
+    delta_color="inverse",
 )
-col2.metric("5MA (週線)", f"{idx['MA5']:,.2f}")
-col3.metric("10MA (雙週線)", f"{idx['MA10']:,.2f}")
-col4.metric("20MA (月線)", f"{idx['MA20']:,.2f}")
-col5.metric("60MA (季線)", f"{idx['MA60']:,.2f}")
-
-st.markdown("---")
+col2.metric(
+    "5MA (週線)",
+    f"{idx['MA5']:,.2f}",
+    f"{idx['Close'] - idx['MA5']:+.2f}",
+    delta_color="inverse",
+)
+col3.metric(
+    "10MA (雙週線)",
+    f"{idx['MA10']:,.2f}",
+    f"{idx['Close'] - idx['MA10']:+.2f}",
+    delta_color="inverse",
+)
+col4.metric(
+    "20MA (月線)",
+    f"{idx['MA20']:,.2f}",
+    f"{idx['Close'] - idx['MA20']:+.2f}",
+    delta_color="inverse",
+)
+col5.metric(
+    "60MA (季線)",
+    f"{idx['MA60']:,.2f}",
+    f"{idx['Close'] - idx['MA60']:+.2f}",
+    delta_color="inverse",
+)
 
 if bull_switch:
     st.success(
-        """🟢 **大盤多頭綠燈開啟**：站上 5MA / 10MA / 20MA
-        且 5MA > 10MA ➔ 開放第二階段個股選股（每日限新開 1 倉）"""
+        "🟢 **大盤多頭綠燈開啟**：站上 5MA / 10MA / 20MA 且 5MA > 10MA ➔ 開放第二階段個股選股（每日限新開 1 倉）"
     )
 else:
     st.error(
-        """🔴 **大盤多頭開關關閉**：未同時站上短中期均線或
-        5MA 未大於 10MA ➔ 全面禁止新開個股倉位！"""
+        "🔴 **大盤多頭開關關閉**：未同時站上短中期均線或 5MA 未大於 10MA ➔ 全面禁止新開個股倉位！"
     )
 
-# --- Stage 1 檢核面板 ---
-with st.expander(
-    "🛡️ 第一階段（Stage 1）：空頭破底翻 0050 代打檢核",
-    expanded=(not bull_switch and is_empty_account),
-):
-    if not etf_df.empty:
-        etf_last = etf_df.iloc[-1]
-        recent_taiex = taiex.tail(15)
-        wave_low_idx = recent_taiex["Low"].min()
-        wave_low_etf = etf_df.tail(15)["Low"].min()
-        prev_20d_low = idx["Prev_Low_20d"]
 
-        no_new_low = 0
-        for i in range(len(recent_taiex) - 1, 0, -1):
-            if (
-                recent_taiex["Low"].iloc[i]
-                > recent_taiex["Low"].iloc[i - 1]
-            ):
-                no_new_low += 1
-            else:
-                break
+# ==========================================================
+# 8. 三大核心交易分頁（盤中選股 / 庫存出場 / 損益帳本）
+# ==========================================================
+tab_scan, tab_pos, tab_pnl = st.tabs([
+    f"🎯 盤中選股 (Stage 1 & 2)",
+    f"⚖️ 庫存與出場 (Stage 3 · {len(st.session_state['saved_holdings'])} 檔)",
+    f"📊 損益與帳本 (Stage 4 · {len(st.session_state['trade_history'])} 筆)",
+])
 
-        sig_a = (
-            (wave_low_idx < prev_20d_low)
-            and (idx["Close"] > idx["Open"])
-            and (idx["Close"] > prev_20d_low)
-        )
-        sig_b = (
-            (wave_low_idx < prev_20d_low)
-            and (no_new_low >= 2)
-            and (idx["Close"] > idx["MA5"])
-        )
-
-        c1, c2, c3, c4 = st.columns(4)
-        c1.metric(
-            "0050 最新成交價", f"{etf_last['Close']:.2f} 元"
-        )
-        c2.metric(
-            "0050 本波最低 (停損點)", f"{wave_low_etf:.2f} 元"
-        )
-        c3.metric(
-            "大盤前 20 日低點", f"{prev_20d_low:,.2f}"
-        )
-        c4.metric("連日未破低天數", f"{no_new_low} 天")
-
-        stop_dist_etf = (
-            (etf_last["Close"] - wave_low_etf)
-            / etf_last["Close"]
-        )
-        alloc_pct = CONFIG["etf_target_alloc_pct"]
-        budget = total_equity * alloc_pct
-        if stop_dist_etf > CONFIG["etf_max_stop_pct"]:
-            budget = min(
-                total_equity * 0.48,
-                (2 * risk_1r) / max(0.01, stop_dist_etf),
-            )
-            note = (
-                f"⚠️ 停損距離 {stop_dist_etf*100:.2f}% "
-                "超過 5%，已自動啟動降載"
-            )
-        else:
-            note = (
-                f"✅ 停損距離 {stop_dist_etf*100:.2f}% "
-                "（標準 80% 配置）"
-            )
-
-        etf_shares = math.floor(
-            min(budget, cash_avail)
-            / (etf_last["Close"] * (1 + CONFIG["fee_rate"]))
-        )
-        while (
-            etf_shares > 0
-            and calc_buy_detail(
-                etf_last["Close"], etf_shares
-            )["total_cost"]
-            > cash_avail
-        ):
-            etf_shares -= 1
-        etf_buy = calc_buy_detail(
-            etf_last["Close"], etf_shares
-        )
-
-        if (
-            (sig_a or sig_b)
-            and is_empty_account
-            and not bull_switch
-        ):
-            st.warning(
-                f"""⚡ **觸發第一階段買進訊號！**
-                （訊號A={sig_a} / 訊號B={sig_b}）｜ {note}"""
-            )
-            st.write(
-                f"""👉 建議買進 **0050 共 {etf_shares:,} 股**
-                （{etf_shares // 1000} 張 {etf_shares % 1000} 股），
-                成交價金 {etf_buy['gross']:,} 元＋買進手續費
-                {etf_buy['fee']:,} 元＝**總扣款 {etf_buy['total_cost']:,} 元**，
-                停損智慧單設 **{wave_low_etf:.2f} 元**。"""
-            )
-        else:
-            st.write(
-                f"""目前狀態：訊號 A（破底翻站回）= `{sig_a}` ｜
-                訊號 B（連2日不破低站上5MA）= `{sig_b}`。
-                未同時滿足空手與破底翻條件，維持觀望。"""
-            )
-
-# --- Stage 2 200檔候選股掃描 ---
-st.subheader(
-    f"🎯 第二階段（Stage 2）：{TOTAL_UNIVERSE} 檔主流標的五道濾網掃描"
-)
-
-passed_rows = []
-watch_rows = []
-
-for ticker, sdf in stock_dict.items():
-    name, sector = STOCK_UNIVERSE[ticker]
-    r = sdf.iloc[-1]
-    if pd.isna(r["MA60"]) or pd.isna(r["MA20_5d_ago"]):
-        continue
-
-    f1 = (
-        (r["Close"] > r["MA60"])
-        and (r["Close"] > r["MA5"])
-        and (r["Close"] > r["MA10"])
-        and (r["Close"] > r["MA20"])
-    )
-    f2 = r["MA20"] > r["MA20_5d_ago"]
-    f3 = r["Vol_MA20"] >= CONFIG["min_avg_vol_shares"]
-    f4 = (
-        (0 <= r["Bias_10"] <= CONFIG["max_bias_10ma"])
-        and (0 <= r["Bias_60"] <= CONFIG["max_bias_60ma"])
-    )
-
-    daily_chg = (
-        (r["Close"] - r["Prev_Close"]) / r["Prev_Close"]
-        if r["Prev_Close"] > 0
-        else 0.0
-    )
-    kline_label = classify_kline(
-        float(r["Open"]),
-        float(r["High"]),
-        float(r["Low"]),
-        float(r["Close"]),
-        float(r["Prev_Close"]),
-    )
-    is_black_k = (
-        (r["Close"] < r["Open"]) and (daily_chg > -0.095)
-    )
-    not_limit_move = -0.095 < daily_chg < 0.095
-
-    init_stop = max(r["Low_5d"], r["MA20"])
-    stop_dist_pct = (r["Close"] - init_stop) / r["Close"]
-    valid_stop = (
-        (
-            CONFIG["min_stop_pct"]
-            <= stop_dist_pct
-            <= CONFIG["max_stop_pct"]
-        )
-        and (r["Close"] >= init_stop)
-    )
-
-    risk_per_share = r["Close"] - init_stop
-    buffered_risk = risk_per_share + (
-        r["Close"] * CONFIG["tax_fee_buffer"]
-    )
-    raw_shares = (
-        math.floor(risk_1r / buffered_risk)
-        if buffered_risk > 0
-        else 0
-    )
-    cap_shares = (
-        math.floor(max_pos_amt / r["Close"])
-        if r["Close"] > 0
-        else 0
-    )
-    cash_shares = math.floor(
-        max(0.0, cash_avail - 1.0)
-        / (r["Close"] * (1 + CONFIG["fee_rate"]))
-    )
-    buy_shares = min(raw_shares, cap_shares, cash_shares)
-    while (
-        buy_shares > 0
-        and calc_buy_detail(r["Close"], buy_shares)[
-            "total_cost"
-        ]
-        > cash_avail
+# ----------------------------------------------------------
+# 分頁 1：盤中選股（Stage 1 0050 檢核 + Stage 2 200 檔濾網掃描）
+# ----------------------------------------------------------
+with tab_scan:
+    with st.expander(
+        "🛡️ 第一階段（Stage 1）：空頭破底翻 0050 代打檢核",
+        expanded=(not bull_switch and is_empty_account),
     ):
-        buy_shares -= 1
+        if not etf_df.empty:
+            etf_last = etf_df.iloc[-1]
+            recent_taiex = taiex.tail(15)
+            wave_low_idx = recent_taiex["Low"].min()
+            wave_low_etf = etf_df.tail(15)["Low"].min()
+            prev_20d_low = idx["Prev_Low_20d"]
 
-    b_info = calc_buy_detail(r["Close"], buy_shares)
-    sector_blocked = sector in held_sectors
+            no_new_low = 0
+            for i in range(len(recent_taiex) - 1, 0, -1):
+                if (
+                    recent_taiex["Low"].iloc[i]
+                    > recent_taiex["Low"].iloc[i - 1]
+                ):
+                    no_new_low += 1
+                else:
+                    break
 
-    row_info = {
-        "代號": strip_suffix(ticker),
-        "名稱": name,
-        "所屬族群": sector,
-        "族群風控": (
-            "⛔已持有" if sector_blocked else "✅可開倉"
+            sig_a = (
+                (wave_low_idx < prev_20d_low)
+                and (idx["Close"] > idx["Open"])
+                and (idx["Close"] > prev_20d_low)
+            )
+            sig_b = (
+                (wave_low_idx < prev_20d_low)
+                and (no_new_low >= 2)
+                and (idx["Close"] > idx["MA5"])
+            )
+
+            c1, c2, c3, c4 = st.columns(4)
+            c1.metric(
+                "0050 最新成交價", f"{etf_last['Close']:.2f} 元"
+            )
+            c2.metric(
+                "0050 本波最低 (停損點)",
+                f"{wave_low_etf:.2f} 元",
+            )
+            c3.metric(
+                "大盤前 20 日低點", f"{prev_20d_low:,.2f}"
+            )
+            c4.metric("連日未破低天數", f"{no_new_low} 天")
+
+            stop_dist_etf = (
+                (etf_last["Close"] - wave_low_etf)
+                / etf_last["Close"]
+            )
+            alloc_pct = CONFIG["etf_target_alloc_pct"]
+            budget = total_equity * alloc_pct
+            if stop_dist_etf > CONFIG["etf_max_stop_pct"]:
+                budget = min(
+                    total_equity * 0.48,
+                    (2 * risk_1r)
+                    / max(0.01, stop_dist_etf),
+                )
+                note = (
+                    f"⚠️ 停損距離 {stop_dist_etf*100:.2f}% "
+                    "超過 5%，已自動啟動降載"
+                )
+            else:
+                note = (
+                    f"✅ 停損距離 {stop_dist_etf*100:.2f}% "
+                    "（標準 80% 配置）"
+                )
+
+            etf_shares = math.floor(
+                min(budget, cash_avail)
+                / (
+                    etf_last["Close"]
+                    * (1 + CONFIG["fee_rate"])
+                )
+            )
+            while (
+                etf_shares > 0
+                and calc_buy_detail(
+                    etf_last["Close"], etf_shares
+                )["total_cost"]
+                > cash_avail
+            ):
+                etf_shares -= 1
+            etf_buy = calc_buy_detail(
+                etf_last["Close"], etf_shares
+            )
+
+            if (
+                (sig_a or sig_b)
+                and is_empty_account
+                and not bull_switch
+            ):
+                st.warning(
+                    f"⚡ **觸發第一階段買進訊號！**（訊號A={sig_a} / 訊號B={sig_b}）｜ {note}"
+                )
+                st.write(
+                    f"👉 建議買進 **0050 共 {etf_shares:,} 股**"
+                    f"（{etf_shares // 1000} 張 {etf_shares % 1000} 股），"
+                    f"成交價金 {etf_buy['gross']:,} 元＋買進手續費"
+                    f"{etf_buy['fee']:,} 元＝**總扣款 {etf_buy['total_cost']:,} 元**，"
+                    f"停損智慧單設 **{wave_low_etf:.2f} 元**。"
+                )
+            else:
+                st.caption(
+                    f"目前狀態：訊號 A（破底翻站回）= `{sig_a}` ｜ "
+                    f"訊號 B（連2日不破低站上5MA）= `{sig_b}`。未同時滿足空手與破底翻條件，維持觀望。"
+                )
+
+    raw_passed, raw_watch = scan_universe_technical(
+        fetch_time, stock_dict
+    )
+
+    def _enrich_sizing(items: list) -> pd.DataFrame:
+        if not items:
+            return pd.DataFrame()
+        out = []
+        for it in items:
+            c_px = it["_raw_close"]
+            i_stp = it["_raw_stop"]
+            sec = it["所屬族群"]
+
+            risk_per_share = c_px - i_stp
+            buffered_risk = risk_per_share + (
+                c_px * CONFIG["tax_fee_buffer"]
+            )
+            raw_shares = (
+                math.floor(risk_1r / buffered_risk)
+                if buffered_risk > 0
+                else 0
+            )
+            cap_shares = (
+                math.floor(max_pos_amt / c_px)
+                if c_px > 0
+                else 0
+            )
+            cash_shares = math.floor(
+                max(0.0, cash_avail - 1.0)
+                / (c_px * (1 + CONFIG["fee_rate"]))
+            )
+            buy_shares = min(
+                raw_shares, cap_shares, cash_shares
+            )
+            while (
+                buy_shares > 0
+                and calc_buy_detail(c_px, buy_shares)[
+                    "total_cost"
+                ]
+                > cash_avail
+            ):
+                buy_shares -= 1
+
+            b_info = calc_buy_detail(c_px, buy_shares)
+            sector_blocked = sec in held_sectors
+
+            row_copy = {
+                k: v
+                for k, v in it.items()
+                if not k.startswith("_")
+            }
+            row_copy["族群風控"] = (
+                "⛔已持有" if sector_blocked else "✅可開倉"
+            )
+            row_copy["建議買進股數"] = buy_shares
+            row_copy["預估手續費"] = b_info["fee"]
+            row_copy["含費總扣款"] = b_info["total_cost"]
+            row_copy["_sort_roc"] = it["_raw_roc"]
+            out.append(row_copy)
+
+        col_order = [
+            "代號",
+            "名稱",
+            "所屬族群",
+            "族群風控",
+            "最新成交價",
+            "當日漲跌幅(%)",
+            "當日K線型態",
+            "20日ROC(%)",
+            "10MA乖離(%)",
+            "60MA乖離(%)",
+            "20日均量(張)",
+            "初始停損價",
+            "停損距離(%)",
+            "建議買進股數",
+            "預估手續費",
+            "含費總扣款",
+        ]
+        df_res = (
+            pd.DataFrame(out)
+            .sort_values(by="_sort_roc", ascending=False)
+            .drop(columns=["_sort_roc"])
+        )
+        return df_res[col_order]
+
+    df_pass = _enrich_sizing(raw_passed)
+    df_watch = _enrich_sizing(raw_watch)
+
+    scan_col_cfg = {
+        "代號": st.column_config.TextColumn("代號", width="small"),
+        "名稱": st.column_config.TextColumn("名稱", width="small"),
+        "最新成交價": st.column_config.NumberColumn(
+            "最新成交價", format="%.2f"
         ),
-        "最新成交價": round(r["Close"], 2),
-        "當日漲跌幅": f"{daily_chg*100:+.2f}%",
-        "當日K線型態": kline_label,
-        "20日報酬率(ROC)": f"{r['ROC_20']*100:+.2f}%",
-        "_roc_sort": r["ROC_20"],
-        "10MA乖離": f"{r['Bias_10']*100:.2f}%",
-        "60MA乖離": f"{r['Bias_60']*100:.2f}%",
-        "20日均量(張)": int(r["Vol_MA20"] // 1000),
-        "初始停損價": round(init_stop, 2),
-        "停損距離": f"{stop_dist_pct*100:.2f}%",
-        "建議買進股數": buy_shares,
-        "預估手續費": b_info["fee"],
-        "含費總扣款": b_info["total_cost"],
+        "當日漲跌幅(%)": st.column_config.NumberColumn(
+            "當日漲跌幅", format="%.2f%%"
+        ),
+        "20日ROC(%)": st.column_config.NumberColumn(
+            "20日ROC", format="%.2f%%"
+        ),
+        "10MA乖離(%)": st.column_config.NumberColumn(
+            "10MA乖離", format="%.2f%%"
+        ),
+        "60MA乖離(%)": st.column_config.NumberColumn(
+            "60MA乖離", format="%.2f%%"
+        ),
+        "20日均量(張)": st.column_config.NumberColumn(
+            "20日均量(張)", format="%,d"
+        ),
+        "初始停損價": st.column_config.NumberColumn(
+            "初始停損價", format="%.2f"
+        ),
+        "停損距離(%)": st.column_config.NumberColumn(
+            "停損距離", format="%.2f%%"
+        ),
+        "建議買進股數": st.column_config.NumberColumn(
+            "建議股數", format="%,d"
+        ),
+        "預估手續費": st.column_config.NumberColumn(
+            "手續費", format="%,d"
+        ),
+        "含費總扣款": st.column_config.NumberColumn(
+            "含費總扣款", format="%,d"
+        ),
     }
 
-    if (
-        f1
-        and f2
-        and f3
-        and f4
-        and is_black_k
-        and not_limit_move
-        and valid_stop
-    ):
-        passed_rows.append(row_info)
-    elif f1 and f2 and f3 and f4:
-        watch_rows.append(row_info)
-
-if passed_rows:
-    df_pass = (
-        pd.DataFrame(passed_rows)
-        .sort_values(by="_roc_sort", ascending=False)
-        .drop(columns=["_roc_sort"])
+    st.markdown(
+        f"#### ✅ 五道濾網合格候選股（共 {len(df_pass)} 檔 / 掃描 {TOTAL_UNIVERSE} 檔）"
     )
-    st.markdown("#### ✅ 完全通過五道濾網之合格候選股")
-    if not bull_switch:
-        st.warning(
-            """⚠️ 注意：目前大盤為紅燈關閉狀態，
-            以下個股僅供觀察，嚴禁下單買進！"""
-        )
-    st.dataframe(
-        df_pass, use_container_width=True, hide_index=True
-    )
-else:
-    st.info(
-        f"""今日 {TOTAL_UNIVERSE} 檔觀察池中，尚無同時符合五道濾網
-        （含實體收黑與 3.5%~8% 停損距）的標的。"""
-    )
-
-if watch_rows:
-    df_watch = (
-        pd.DataFrame(watch_rows)
-        .sort_values(by="_roc_sort", ascending=False)
-        .drop(columns=["_roc_sort"])
-    )
-    with st.expander(
-        f"👀 準候選觀察池（已過均線與乖離濾網，共 {len(df_watch)} 檔）"
-    ):
+    if not df_pass.empty:
+        if not bull_switch:
+            st.warning(
+                "⚠️ 注意：目前大盤為紅燈關閉狀態，以下個股僅供觀察，嚴禁下單買進！"
+            )
         st.dataframe(
-            df_watch,
+            df_pass,
             use_container_width=True,
             hide_index=True,
+            column_config=scan_col_cfg,
+        )
+    else:
+        st.info(
+            f"今日 {TOTAL_UNIVERSE} 檔觀察池中，尚無同時符合五道濾網（含實體收黑與 3.5%~8% 停損距）的標的。"
         )
 
-# ==========================================================
-# 8. 第三階段（Stage 3）：既有庫存出場檢核＋精準稅費＋平倉入帳
-# ==========================================================
-st.markdown("---")
-with st.expander(
-    "⚖️ 第三階段（Stage 3）：既有庫存出場檢核與平倉操作",
-    expanded=True,
-):
+    if not df_watch.empty:
+        with st.expander(
+            f"👀 準候選觀察池（已過均線與乖離濾網，共 {len(df_watch)} 檔）"
+        ):
+            st.dataframe(
+                df_watch,
+                use_container_width=True,
+                hide_index=True,
+                column_config=scan_col_cfg,
+            )
+
+
+# ----------------------------------------------------------
+# 分頁 2：庫存與出場（Stage 3 決策看板 + 彈出平倉視窗 + 庫存編輯）
+# ----------------------------------------------------------
+with tab_pos:
+    pos_hdr1, pos_hdr2 = st.columns([4, 1])
+    with pos_hdr1:
+        st.markdown("#### ⚖️ 庫存即時風控與 13:15 尾盤決策指令")
+    with pos_hdr2:
+        if st.session_state["saved_holdings"]:
+            with st.popover(
+                "💰 賣出平倉入帳", use_container_width=True
+            ):
+                st.markdown(
+                    "**賣出平倉結算（自動扣 2.8 折手續費＋證交稅）**"
+                )
+                hold_opts = [
+                    f"{h['代號']} {resolve_stock_name(h['代號'], live_map)} "
+                    f"({h['目前持有股數']}股 @ {h['買進均價']})"
+                    for h in st.session_state["saved_holdings"]
+                ]
+                sel_i = st.selectbox(
+                    "選擇賣出庫存",
+                    options=list(range(len(hold_opts))),
+                    format_func=lambda i: hold_opts[i],
+                    key="settle_sel_idx",
+                )
+                tgt_h = st.session_state["saved_holdings"][
+                    sel_i
+                ]
+
+                with st.form("settle_sell_form"):
+                    sell_sh_in = st.number_input(
+                        "賣出股數",
+                        min_value=1,
+                        max_value=int(
+                            tgt_h["目前持有股數"]
+                        ),
+                        value=int(tgt_h["目前持有股數"]),
+                        step=1,
+                    )
+                    sell_px_in = st.number_input(
+                        "實際賣出成交價",
+                        min_value=0.01,
+                        value=float(tgt_h["買進均價"]),
+                        step=0.05,
+                        format="%.2f",
+                    )
+                    settle_btn = st.form_submit_button(
+                        "✅ 確認賣出並入帳現金",
+                        use_container_width=True,
+                    )
+
+                if settle_btn:
+                    c_sold = tgt_h["代號"]
+                    o_buy = float(tgt_h["買進均價"])
+                    o_sh = int(tgt_h["目前持有股數"])
+                    s_nm = resolve_stock_name(
+                        c_sold, live_map
+                    )
+
+                    s_info = calc_sell_detail(
+                        c_sold, sell_px_in, sell_sh_in
+                    )
+                    b_cost = calc_buy_detail(
+                        o_buy, sell_sh_in
+                    )["total_cost"]
+                    r_pnl = (
+                        s_info["net_proceeds"] - b_cost
+                    )
+                    r_roi = (
+                        round((r_pnl / b_cost * 100), 2)
+                        if b_cost > 0
+                        else 0.0
+                    )
+
+                    new_cash = (
+                        int(
+                            st.session_state[
+                                "saved_base_cash"
+                            ]
+                        )
+                        + r_pnl
+                    )
+                    upd_list = []
+                    for idx_h, h_it in enumerate(
+                        st.session_state["saved_holdings"]
+                    ):
+                        if idx_h == sel_i:
+                            rem = o_sh - int(sell_sh_in)
+                            if rem > 0:
+                                upd_list.append({
+                                    "代號": c_sold,
+                                    "買進均價": o_buy,
+                                    "目前持有股數": rem,
+                                })
+                        else:
+                            upd_list.append(h_it)
+
+                    st.session_state[
+                        "trade_history"
+                    ].append({
+                        "交易日期": datetime.datetime.now(
+                            TW_TZ
+                        ).strftime("%Y-%m-%d"),
+                        "類別": "賣出",
+                        "代號": c_sold,
+                        "名稱": s_nm,
+                        "成交價": round(
+                            float(sell_px_in), 2
+                        ),
+                        "股數": int(sell_sh_in),
+                        "成交價金": s_info["gross"],
+                        "手續費": s_info["fee"],
+                        "證交稅": s_info["tax"],
+                        "收付淨額": s_info["net_proceeds"],
+                        "買進成本": b_cost,
+                        "稅後已實現損益": r_pnl,
+                        "報酬率(%)": r_roi,
+                        "備註": f"平倉結算(買均 {o_buy:.2f})",
+                    })
+
+                    st.session_state[
+                        "saved_base_cash"
+                    ] = new_cash
+                    st.session_state[
+                        "saved_holdings"
+                    ] = upd_list
+                    st.session_state["editor_version"] += 1
+                    persist_state(
+                        new_cash,
+                        upd_list,
+                        st.session_state["trade_history"],
+                    )
+                    st.rerun()
+
+    exit_results = []
+    for item in st.session_state["saved_holdings"]:
+        raw_code = item["代號"]
+        buy_p = float(item["買進均價"])
+        shares = int(item["目前持有股數"])
+        b_det = calc_buy_detail(buy_p, shares)
+        exact_be = calc_exact_breakeven(
+            raw_code, buy_p, shares
+        )
+        disp_name = resolve_stock_name(raw_code, live_map)
+
+        if raw_code == "0050" and not etf_df.empty:
+            er = etf_df.iloc[-1]
+            curr_c = float(er["Close"])
+            ma20_e = float(er["MA20"])
+            low_e = float(etf_df.tail(15)["Low"].min())
+            s_det = calc_sell_detail(
+                "0050", curr_c, shares
+            )
+            net_pnl = (
+                s_det["net_proceeds"] - b_det["total_cost"]
+            )
+            net_roi = (
+                (net_pnl / b_det["total_cost"] * 100)
+                if b_det["total_cost"] > 0
+                else 0.0
+            )
+
+            if curr_c < low_e:
+                action = (
+                    f"🚨 跌破破底停損（{low_e:.2f}）："
+                    f"全數賣出 {shares} 股"
+                )
+            elif (
+                curr_c < ma20_e
+                and idx["Close"] > idx["MA20"]
+            ):
+                action = (
+                    f"🚨 跌破 20MA（{ma20_e:.2f}）："
+                    "13:15 轉弱全數出清"
+                )
+            else:
+                action = (
+                    f"🟢 代打續抱：盤前掛 {low_e:.2f} 元停損單，"
+                    "觀察大盤季線切換"
+                )
+
+            exit_results.append({
+                "代號": "0050",
+                "名稱": disp_name,
+                "買進總成本(含費)": b_det["total_cost"],
+                "最新成交價": round(curr_c, 2),
+                "預估賣出稅費": s_det["total_deduct"],
+                "預估淨現值": s_det["net_proceeds"],
+                "稅後未實現損益": net_pnl,
+                "稅後報酬率(%)": round(net_roi, 2),
+                "自動初始停損": round(low_e, 2),
+                "含稅損益兩平價": exact_be,
+                "尾盤決策指令(13:15)": action,
+            })
+            continue
+
+        matched_t = next(
+            (
+                t
+                for t in stock_dict
+                if strip_suffix(t) == raw_code
+            ),
+            None,
+        )
+        if matched_t is None:
+            fb_stop = round(buy_p * 0.95, 2)
+            live_c = (
+                float(live_map[raw_code]["Close"])
+                if raw_code in live_map
+                and live_map[raw_code]["Close"] > 0
+                else None
+            )
+            eval_px = live_c if live_c else buy_p
+            s_det = calc_sell_detail(
+                raw_code, eval_px, shares
+            )
+            net_pnl = (
+                s_det["net_proceeds"] - b_det["total_cost"]
+            )
+            net_roi = (
+                (net_pnl / b_det["total_cost"] * 100)
+                if b_det["total_cost"] > 0
+                else 0.0
+            )
+            exit_results.append({
+                "代號": raw_code,
+                "名稱": disp_name,
+                "買進總成本(含費)": b_det["total_cost"],
+                "最新成交價": (
+                    round(live_c, 2) if live_c else None
+                ),
+                "預估賣出稅費": s_det["total_deduct"],
+                "預估淨現值": s_det["net_proceeds"],
+                "稅後未實現損益": (
+                    net_pnl if live_c else None
+                ),
+                "稅後報酬率(%)": (
+                    round(net_roi, 2) if live_c else None
+                ),
+                "自動初始停損": fb_stop,
+                "含稅損益兩平價": exact_be,
+                "尾盤決策指令(13:15)": (
+                    "⚠️ 非200檔觀察池（已抓即時報價），請核對均線"
+                ),
+            })
+            continue
+
+        s_name, _ = STOCK_UNIVERSE[matched_t]
+        sdf = stock_dict[matched_t]
+        sr = sdf.iloc[-1]
+        curr_c = float(sr["Close"])
+        ma5 = float(sr["MA5"])
+        ma10 = float(sr["MA10"])
+
+        s_det = calc_sell_detail(raw_code, curr_c, shares)
+        net_pnl = (
+            s_det["net_proceeds"] - b_det["total_cost"]
+        )
+        net_roi = (
+            (net_pnl / b_det["total_cost"] * 100)
+            if b_det["total_cost"] > 0
+            else 0.0
+        )
+
+        recent_sdf = sdf.tail(60)
+        in_rng = recent_sdf[
+            (recent_sdf["Low"] <= buy_p)
+            & (recent_sdf["High"] >= buy_p)
+        ]
+        if not in_rng.empty:
+            entry_dt = in_rng.index[-1]
+        else:
+            entry_dt = (
+                (recent_sdf["Close"] - buy_p)
+                .abs()
+                .idxmin()
+            )
+
+        entry_row = sdf.loc[entry_dt]
+        raw_stop = max(
+            float(entry_row["Low_5d"]),
+            float(entry_row["MA20"]),
+        )
+        if pd.isna(raw_stop) or raw_stop >= buy_p * 0.985:
+            init_stp = round(buy_p * 0.95, 2)
+        else:
+            init_stp = round(raw_stop, 2)
+
+        post_df = sdf.loc[entry_dt:]
+        peak_p = float(post_df["Close"].max())
+        rps = buy_p - init_stp
+        max_r = (
+            (peak_p - buy_p) / rps if rps > 0 else 0.0
+        )
+        be_price = max(
+            exact_be,
+            round(buy_p * CONFIG["breakeven_buffer"], 2),
+        )
+
+        auto_half = False
+        half_dt = None
+        run_max_r = 0.0
+        if len(post_df) > 1:
+            for dt_i, brow in post_df.iloc[:-1].iterrows():
+                if (
+                    dt_i > entry_dt
+                    and run_max_r >= 1.0
+                    and float(brow["Close"])
+                    < float(brow["MA5"])
+                ):
+                    auto_half = True
+                    half_dt = dt_i.strftime("%m/%d")
+                    break
+                bar_r = (
+                    (float(brow["Close"]) - buy_p) / rps
+                    if rps > 0
+                    else 0.0
+                )
+                run_max_r = max(run_max_r, bar_r)
+
+        if not auto_half:
+            if curr_c < init_stp:
+                action = (
+                    f"🚨 觸發初始停損（跌破 {init_stp:.2f}）："
+                    f"13:15 全數賣出 {shares} 股"
+                )
+            elif max_r >= 1.0 and curr_c < ma10:
+                action = (
+                    f"🚨 達 +1R 且破 10MA（{ma10:.2f}）："
+                    f"13:15 全數賣出 {shares} 股"
+                )
+            elif (
+                max_r >= 1.0
+                and curr_c < ma5
+                and shares >= 2
+            ):
+                s_half = shares // 2
+                r_sh = shares - s_half
+                action = (
+                    f"⚡ 達 +1R 且破 5MA（{ma5:.2f}）："
+                    f"13:15 出一半 {s_half} 股；剩 {r_sh} 股"
+                    f"明掛 {be_price:.2f} 元保本單"
+                )
+            elif max_r >= 1.0:
+                action = (
+                    f"🟢 已達 +{max_r:.2f}R（未破 5MA）："
+                    f"全倉續抱，破 5MA（{ma5:.2f}）再出一半"
+                )
+            else:
+                action = (
+                    f"🛡️ 初始防守（最高 +{max_r:.2f}R）："
+                    f"13:15 嚴守停損 {init_stp:.2f} 元"
+                )
+        else:
+            fl_px = max(init_stp, be_price)
+            if curr_c < fl_px:
+                action = (
+                    f"🚨 觸及保本底線（{fl_px:.2f}）："
+                    f"剩餘 {shares} 股全出"
+                )
+            elif curr_c < ma10:
+                action = (
+                    f"🚨 跌破 10MA（{ma10:.2f}）："
+                    f"13:15 剩餘 {shares} 股全出"
+                )
+            else:
+                action = (
+                    f"🟢 半倉鎖利續抱（{half_dt} 已減碼）："
+                    f"盤前掛 {fl_px:.2f} 保本單，守 10MA（{ma10:.2f}）"
+                )
+
+        exit_results.append({
+            "代號": raw_code,
+            "名稱": s_name,
+            "買進總成本(含費)": b_det["total_cost"],
+            "最新成交價": round(curr_c, 2),
+            "預估賣出稅費": s_det["total_deduct"],
+            "預估淨現值": s_det["net_proceeds"],
+            "稅後未實現損益": net_pnl,
+            "稅後報酬率(%)": round(net_roi, 2),
+            "自動初始停損": round(init_stp, 2),
+            "含稅損益兩平價": be_price,
+            "尾盤決策指令(13:15)": action,
+        })
+
+    if exit_results:
+        st.dataframe(
+            pd.DataFrame(exit_results),
+            use_container_width=True,
+            hide_index=True,
+            column_config={
+                "買進總成本(含費)": st.column_config.NumberColumn(
+                    "買進總成本", format="%,d"
+                ),
+                "最新成交價": st.column_config.NumberColumn(
+                    "最新成交價", format="%.2f"
+                ),
+                "預估賣出稅費": st.column_config.NumberColumn(
+                    "預估稅費", format="%,d"
+                ),
+                "預估淨現值": st.column_config.NumberColumn(
+                    "預估淨現值", format="%,d"
+                ),
+                "稅後未實現損益": st.column_config.NumberColumn(
+                    "稅後損益", format="%,d"
+                ),
+                "稅後報酬率(%)": st.column_config.NumberColumn(
+                    "報酬率", format="%.2f%%"
+                ),
+                "自動初始停損": st.column_config.NumberColumn(
+                    "自動停損", format="%.2f"
+                ),
+                "含稅損益兩平價": st.column_config.NumberColumn(
+                    "含稅保本價", format="%.2f"
+                ),
+            },
+        )
+    else:
+        st.info("目前帳戶空手，無待檢核庫存。請於下方編輯器新增買進部位。")
+
+    st.markdown("---")
+    st.markdown("##### ✏️ 庫存部位編輯器（新增／調整持股）")
     st.caption(
-        """輸入「股票代號、買進均價、目前持有股數」，
-        系統會自動抓取中文股名（含非觀察池個股）、計入 2.8 折手續費與證交稅，
-        並可自動將新增買進與賣出平倉寫入下方交易明細帳本。"""
+        "輸入「股票代號、買進均價、目前持有股數」，系統自動抓取中文股名（含非觀察池個股）並同步更新資金與買進帳本。"
     )
 
     with st.form("stage3_holdings_form"):
@@ -1684,620 +2270,460 @@ with st.expander(
         )
         st.rerun()
 
-    exit_results = []
-    for item in st.session_state["saved_holdings"]:
-        raw_code = item["代號"]
-        buy_p = float(item["買進均價"])
-        shares = int(item["目前持有股數"])
-        b_det = calc_buy_detail(buy_p, shares)
-        exact_be = calc_exact_breakeven(
-            raw_code, buy_p, shares
-        )
-        disp_name = resolve_stock_name(raw_code, live_map)
 
-        if raw_code == "0050" and not etf_df.empty:
-            er = etf_df.iloc[-1]
-            curr_c = float(er["Close"])
-            ma20_e = float(er["MA20"])
-            low_e = float(etf_df.tail(15)["Low"].min())
-            s_det = calc_sell_detail(
-                "0050", curr_c, shares
-            )
-            net_pnl = (
-                s_det["net_proceeds"] - b_det["total_cost"]
-            )
-            net_roi = (
-                (net_pnl / b_det["total_cost"] * 100)
-                if b_det["total_cost"] > 0
-                else 0.0
-            )
+# ----------------------------------------------------------
+# 分頁 3：損益與帳本（Stage 4 績效看板 + 子分頁 + 彈出工具列）
+# ----------------------------------------------------------
+with tab_pnl:
+    pnl_t1, pnl_t2, pnl_t3, pnl_t4 = st.columns([3, 1, 1, 1])
+    with pnl_t1:
+        st.markdown("#### 📊 帳戶損益總表與買賣交易帳本")
 
-            if curr_c < low_e:
-                action = (
-                    f"🚨 跌破破底停損（{low_e:.2f}）："
-                    f"全數賣出 {shares} 股"
+    with pnl_t2:
+        with st.popover(
+            "➕ 手動補登", use_container_width=True
+        ):
+            st.markdown("**手動補登歷史買進／賣出紀錄**")
+            with st.form("manual_trade_log_form"):
+                m_date = st.date_input(
+                    "交易日期",
+                    value=datetime.datetime.now(
+                        TW_TZ
+                    ).date(),
                 )
-            elif (
-                curr_c < ma20_e
-                and idx["Close"] > idx["MA20"]
-            ):
-                action = (
-                    f"🚨 跌破 20MA（{ma20_e:.2f}）："
-                    "13:15 轉弱全數出清"
+                m_type = st.selectbox(
+                    "交易類別", options=["買進", "賣出"]
                 )
-            else:
-                action = (
-                    f"🟢 代打續抱：盤前掛 {low_e:.2f} 元停損單，"
-                    "觀察大盤季線切換"
+                m_code = st.text_input("股票代號 (如 2330)")
+                m_shares = st.number_input(
+                    "成交股數", min_value=1, value=100, step=1
+                )
+                m_price = st.number_input(
+                    "成交單價",
+                    min_value=0.01,
+                    value=100.0,
+                    step=0.05,
+                    format="%.2f",
+                )
+                m_buy_avg = st.number_input(
+                    "原買進均價（僅賣出需填）",
+                    min_value=0.0,
+                    value=0.0,
+                    step=0.05,
+                    format="%.2f",
+                )
+                m_note = st.text_input(
+                    "備註說明", value="手動補登紀錄"
+                )
+                m_submit = st.form_submit_button(
+                    "💾 寫入帳本", use_container_width=True
                 )
 
-            exit_results.append({
-                "代號": "0050",
-                "名稱": disp_name,
-                "買進總成本(含費)": f"{b_det['total_cost']:,}",
-                "最新成交價": round(curr_c, 2),
-                "預估賣出稅費": f"{s_det['total_deduct']:,}",
-                "預估淨現值": f"{s_det['net_proceeds']:,}",
-                "稅後未實現損益": (
-                    f"{net_pnl:+,} ({net_roi:+.2f}%)"
-                ),
-                "自動初始停損": round(low_e, 2),
-                "含稅損益兩平價": exact_be,
-                "尾盤決策指令(13:15)": action,
-            })
-            continue
+            if m_submit:
+                c_clean = strip_suffix(m_code)
+                if c_clean:
+                    nm_clean = resolve_stock_name(
+                        c_clean, live_map
+                    )
+                    if m_type == "買進":
+                        bd = calc_buy_detail(
+                            m_price, m_shares
+                        )
+                        rec_item = {
+                            "交易日期": m_date.strftime(
+                                "%Y-%m-%d"
+                            ),
+                            "類別": "買進",
+                            "代號": c_clean,
+                            "名稱": nm_clean,
+                            "成交價": round(
+                                float(m_price), 2
+                            ),
+                            "股數": int(m_shares),
+                            "成交價金": bd["gross"],
+                            "手續費": bd["fee"],
+                            "證交稅": 0,
+                            "收付淨額": -bd["total_cost"],
+                            "買進成本": bd["total_cost"],
+                            "稅後已實現損益": 0,
+                            "報酬率(%)": 0.0,
+                            "備註": m_note,
+                        }
+                    else:
+                        sd = calc_sell_detail(
+                            c_clean, m_price, m_shares
+                        )
+                        ref_buy = (
+                            m_buy_avg
+                            if m_buy_avg > 0
+                            else m_price
+                        )
+                        bc = calc_buy_detail(
+                            ref_buy, m_shares
+                        )["total_cost"]
+                        rpnl = sd["net_proceeds"] - bc
+                        rroi = (
+                            round((rpnl / bc * 100), 2)
+                            if bc > 0
+                            else 0.0
+                        )
+                        rec_item = {
+                            "交易日期": m_date.strftime(
+                                "%Y-%m-%d"
+                            ),
+                            "類別": "賣出",
+                            "代號": c_clean,
+                            "名稱": nm_clean,
+                            "成交價": round(
+                                float(m_price), 2
+                            ),
+                            "股數": int(m_shares),
+                            "成交價金": sd["gross"],
+                            "手續費": sd["fee"],
+                            "證交稅": sd["tax"],
+                            "收付淨額": sd["net_proceeds"],
+                            "買進成本": bc,
+                            "稅後已實現損益": rpnl,
+                            "報酬率(%)": rroi,
+                            "備註": m_note,
+                        }
 
-        matched_t = next(
-            (
-                t
-                for t in stock_dict
-                if strip_suffix(t) == raw_code
-            ),
-            None,
-        )
-        if matched_t is None:
-            fb_stop = round(buy_p * 0.95, 2)
-            live_c = (
-                float(live_map[raw_code]["Close"])
-                if raw_code in live_map
-                and live_map[raw_code]["Close"] > 0
-                else None
-            )
-            eval_px = live_c if live_c else buy_p
-            s_det = calc_sell_detail(
-                raw_code, eval_px, shares
-            )
-            net_pnl = (
-                s_det["net_proceeds"] - b_det["total_cost"]
-            )
-            net_roi = (
-                (net_pnl / b_det["total_cost"] * 100)
-                if b_det["total_cost"] > 0
-                else 0.0
-            )
-            exit_results.append({
-                "代號": raw_code,
-                "名稱": disp_name,
-                "買進總成本(含費)": f"{b_det['total_cost']:,}",
-                "最新成交價": (
-                    round(live_c, 2) if live_c else "-"
-                ),
-                "預估賣出稅費": f"{s_det['total_deduct']:,}",
-                "預估淨現值": f"{s_det['net_proceeds']:,}",
-                "稅後未實現損益": (
-                    f"{net_pnl:+,} ({net_roi:+.2f}%)"
-                    if live_c
-                    else "-"
-                ),
-                "自動初始停損": fb_stop,
-                "含稅損益兩平價": exact_be,
-                "尾盤決策指令(13:15)": (
-                    "⚠️ 非200檔觀察池（已抓即時報價），請核對均線"
-                ),
-            })
-            continue
+                    st.session_state[
+                        "trade_history"
+                    ].append(rec_item)
+                    persist_state(
+                        st.session_state[
+                            "saved_base_cash"
+                        ],
+                        st.session_state["saved_holdings"],
+                        st.session_state["trade_history"],
+                    )
+                    st.rerun()
 
-        s_name, _ = STOCK_UNIVERSE[matched_t]
-        sdf = stock_dict[matched_t]
-        sr = sdf.iloc[-1]
-        curr_c = float(sr["Close"])
-        ma5 = float(sr["MA5"])
-        ma10 = float(sr["MA10"])
-
-        s_det = calc_sell_detail(raw_code, curr_c, shares)
-        net_pnl = (
-            s_det["net_proceeds"] - b_det["total_cost"]
-        )
-        net_roi = (
-            (net_pnl / b_det["total_cost"] * 100)
-            if b_det["total_cost"] > 0
-            else 0.0
-        )
-
-        recent_sdf = sdf.tail(60)
-        in_rng = recent_sdf[
-            (recent_sdf["Low"] <= buy_p)
-            & (recent_sdf["High"] >= buy_p)
-        ]
-        if not in_rng.empty:
-            entry_dt = in_rng.index[-1]
-        else:
-            entry_dt = (
-                (recent_sdf["Close"] - buy_p)
-                .abs()
-                .idxmin()
-            )
-
-        entry_row = sdf.loc[entry_dt]
-        raw_stop = max(
-            float(entry_row["Low_5d"]),
-            float(entry_row["MA20"]),
-        )
-        if pd.isna(raw_stop) or raw_stop >= buy_p * 0.985:
-            init_stp = round(buy_p * 0.95, 2)
-        else:
-            init_stp = round(raw_stop, 2)
-
-        post_df = sdf.loc[entry_dt:]
-        peak_p = float(post_df["Close"].max())
-        rps = buy_p - init_stp
-        max_r = (
-            (peak_p - buy_p) / rps if rps > 0 else 0.0
-        )
-        be_price = max(
-            exact_be,
-            round(buy_p * CONFIG["breakeven_buffer"], 2),
-        )
-
-        auto_half = False
-        half_dt = None
-        run_max_r = 0.0
-        if len(post_df) > 1:
-            for dt_i, brow in post_df.iloc[:-1].iterrows():
-                if (
-                    dt_i > entry_dt
-                    and run_max_r >= 1.0
-                    and float(brow["Close"])
-                    < float(brow["MA5"])
+    with pnl_t3:
+        with st.popover(
+            "🗑️ 刪除紀錄", use_container_width=True
+        ):
+            st.markdown("**刪除誤記之單筆交易紀錄**")
+            if st.session_state["trade_history"]:
+                del_opts = [
+                    f"#{i+1} | {r['交易日期']} | {r['類別']} | "
+                    f"{r['代號']} {r['名稱']} | {r['股數']}股 @ {r['成交價']}"
+                    for i, r in enumerate(
+                        st.session_state["trade_history"]
+                    )
+                ]
+                del_idx = st.selectbox(
+                    "選擇要刪除的紀錄",
+                    options=list(range(len(del_opts))),
+                    format_func=lambda i: del_opts[i],
+                    key="del_hist_idx",
+                )
+                if st.button(
+                    "⚠️ 確認刪除此筆紀錄",
+                    use_container_width=True,
                 ):
-                    auto_half = True
-                    half_dt = dt_i.strftime("%m/%d")
-                    break
-                bar_r = (
-                    (float(brow["Close"]) - buy_p) / rps
-                    if rps > 0
-                    else 0.0
-                )
-                run_max_r = max(run_max_r, bar_r)
-
-        if not auto_half:
-            if curr_c < init_stp:
-                action = (
-                    f"🚨 觸發初始停損（跌破 {init_stp:.2f}）："
-                    f"13:15 全數賣出 {shares} 股"
-                )
-            elif max_r >= 1.0 and curr_c < ma10:
-                action = (
-                    f"🚨 達 +1R 且破 10MA（{ma10:.2f}）："
-                    f"13:15 全數賣出 {shares} 股"
-                )
-            elif (
-                max_r >= 1.0
-                and curr_c < ma5
-                and shares >= 2
-            ):
-                s_half = shares // 2
-                r_sh = shares - s_half
-                action = (
-                    f"⚡ 達 +1R 且破 5MA（{ma5:.2f}）："
-                    f"13:15 出一半 {s_half} 股；剩 {r_sh} 股"
-                    f"明掛 {be_price:.2f} 元保本單"
-                )
-            elif max_r >= 1.0:
-                action = (
-                    f"🟢 已達 +{max_r:.2f}R（未破 5MA）："
-                    f"全倉續抱，破 5MA（{ma5:.2f}）再出一半"
-                )
+                    st.session_state["trade_history"].pop(
+                        del_idx
+                    )
+                    persist_state(
+                        st.session_state[
+                            "saved_base_cash"
+                        ],
+                        st.session_state["saved_holdings"],
+                        st.session_state["trade_history"],
+                    )
+                    st.rerun()
             else:
-                action = (
-                    f"🛡️ 初始防守（最高 +{max_r:.2f}R）："
-                    f"13:15 嚴守停損 {init_stp:.2f} 元"
+                st.caption("目前尚無可刪除的交易紀錄。")
+
+    with pnl_t4:
+        with st.popover(
+            "💾 備份／匯出", use_container_width=True
+        ):
+            st.markdown("**帳務資料備份、匯出與還原**")
+            backup_payload = json.dumps(
+                {
+                    "base_cash": int(
+                        st.session_state["saved_base_cash"]
+                    ),
+                    "holdings": st.session_state[
+                        "saved_holdings"
+                    ],
+                    "trade_history": st.session_state[
+                        "trade_history"
+                    ],
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+            st.download_button(
+                "📥 下載完整帳務備份 (.json)",
+                data=backup_payload.encode("utf-8"),
+                file_name=f"portfolio_backup_{datetime.datetime.now(TW_TZ).strftime('%Y%m%d')}.json",
+                mime="application/json",
+                use_container_width=True,
+            )
+
+            if st.session_state["trade_history"]:
+                csv_bytes = (
+                    pd.DataFrame(
+                        st.session_state["trade_history"]
+                    )
+                    .to_csv(index=False)
+                    .encode("utf-8-sig")
                 )
+                st.download_button(
+                    "📊 匯出買賣損益明細 (.csv)",
+                    data=csv_bytes,
+                    file_name=f"trade_pnl_{datetime.datetime.now(TW_TZ).strftime('%Y%m%d')}.csv",
+                    mime="text/csv",
+                    use_container_width=True,
+                )
+
+            st.markdown("---")
+            uploaded_backup = st.file_uploader(
+                "📤 匯入還原備份檔 (.json)",
+                type=["json"],
+                key="restore_json_uploader",
+            )
+            if uploaded_backup is not None:
+                if st.button(
+                    "✅ 確認覆蓋還原備份資料",
+                    use_container_width=True,
+                ):
+                    try:
+                        restored = json.loads(
+                            uploaded_backup.getvalue().decode(
+                                "utf-8"
+                            )
+                        )
+                        r_cash = int(
+                            restored.get(
+                                "base_cash", 306564
+                            )
+                        )
+                        r_hold = restored.get(
+                            "holdings", []
+                        )
+                        r_hist = restored.get(
+                            "trade_history", []
+                        )
+                        st.session_state[
+                            "saved_base_cash"
+                        ] = r_cash
+                        st.session_state[
+                            "saved_holdings"
+                        ] = r_hold
+                        st.session_state[
+                            "trade_history"
+                        ] = r_hist
+                        st.session_state[
+                            "editor_version"
+                        ] += 1
+                        persist_state(
+                            r_cash, r_hold, r_hist
+                        )
+                        st.rerun()
+                    except Exception as err:
+                        st.error(f"備份檔格式錯誤：{err}")
+
+    hist_list = st.session_state["trade_history"]
+    sell_records = [
+        x for x in hist_list if x.get("類別") == "賣出"
+    ]
+    total_realized_pnl = sum(
+        int(x.get("稅後已實現損益", 0)) for x in sell_records
+    )
+    win_trades = sum(
+        1
+        for x in sell_records
+        if int(x.get("稅後已實現損益", 0)) > 0
+    )
+    win_rate_pct = (
+        (win_trades / len(sell_records) * 100)
+        if sell_records
+        else 0.0
+    )
+    unrealized_roi_pct = (
+        (calc_unrealized_net_pnl / total_buy_cost * 100)
+        if total_buy_cost > 0
+        else 0.0
+    )
+    total_cum_pnl = (
+        calc_unrealized_net_pnl + total_realized_pnl
+    )
+
+    p_c1, p_c2, p_c3, p_c4 = st.columns(4)
+    p_c1.metric(
+        "庫存未實現淨損益（稅後）",
+        f"{calc_unrealized_net_pnl:+,} 元",
+        f"{unrealized_roi_pct:+.2f}%"
+        if total_buy_cost > 0
+        else None,
+        delta_color="inverse",
+    )
+    p_c2.metric(
+        "累計已實現淨損益（稅後）",
+        f"{total_realized_pnl:+,} 元",
+        f"{len(sell_records)} 筆平倉"
+        if sell_records
+        else None,
+        delta_color="inverse",
+    )
+    p_c3.metric(
+        "帳戶總累計淨損益",
+        f"{total_cum_pnl:+,} 元",
+        delta_color="inverse",
+    )
+    p_c4.metric(
+        "已平倉勝率",
+        f"{win_rate_pct:.1f}%",
+        f"{win_trades} 勝 / {len(sell_records) - win_trades} 負"
+        if sell_records
+        else "尚無平倉",
+        delta_color="off",
+    )
+
+    sub_unr, sub_real, sub_ledger = st.tabs([
+        "📈 未實現損益表（目前庫存）",
+        "💰 已實現損益表（平倉結算）",
+        "📒 完整買進／賣出交易明細帳本",
+    ])
+
+    with sub_unr:
+        if unrealized_rows:
+            df_unr = pd.DataFrame(unrealized_rows)
+            st.dataframe(
+                df_unr,
+                use_container_width=True,
+                hide_index=True,
+                column_config={
+                    "持有股數": st.column_config.NumberColumn(
+                        "持有股數", format="%,d"
+                    ),
+                    "買進均價": st.column_config.NumberColumn(
+                        "買進均價", format="%.2f"
+                    ),
+                    "買進總成本(含費)": st.column_config.NumberColumn(
+                        "買進總成本(含費)", format="%,d"
+                    ),
+                    "最新市價": st.column_config.NumberColumn(
+                        "最新市價", format="%.2f"
+                    ),
+                    "預估賣出稅費": st.column_config.NumberColumn(
+                        "預估賣出稅費", format="%,d"
+                    ),
+                    "預估稅後淨現值": st.column_config.NumberColumn(
+                        "預估稅後淨現值", format="%,d"
+                    ),
+                    "稅後未實現損益": st.column_config.NumberColumn(
+                        "稅後未實現損益", format="%,d"
+                    ),
+                    "稅後報酬率(%)": st.column_config.NumberColumn(
+                        "稅後報酬率", format="%.2f%%"
+                    ),
+                },
+            )
         else:
-            fl_px = max(init_stp, be_price)
-            if curr_c < fl_px:
-                action = (
-                    f"🚨 觸及保本底線（{fl_px:.2f}）："
-                    f"剩餘 {shares} 股全出"
-                )
-            elif curr_c < ma10:
-                action = (
-                    f"🚨 跌破 10MA（{ma10:.2f}）："
-                    f"13:15 剩餘 {shares} 股全出"
-                )
-            else:
-                action = (
-                    f"🟢 半倉鎖利續抱（{half_dt} 已減碼）："
-                    f"盤前掛 {fl_px:.2f} 保本單，守 10MA（{ma10:.2f}）"
-                )
+            st.info("目前帳戶空手，尚無未實現損益庫存。")
 
-        exit_results.append({
-            "代號": raw_code,
-            "名稱": s_name,
-            "買進總成本(含費)": f"{b_det['total_cost']:,}",
-            "最新成交價": round(curr_c, 2),
-            "預估賣出稅費": f"{s_det['total_deduct']:,}",
-            "預估淨現值": f"{s_det['net_proceeds']:,}",
-            "稅後未實現損益": (
-                f"{net_pnl:+,} ({net_roi:+.2f}%)"
-            ),
-            "自動初始停損": round(init_stp, 2),
-            "含稅損益兩平價": be_price,
-            "尾盤決策指令(13:15)": action,
-        })
-
-    if exit_results:
-        st.dataframe(
-            pd.DataFrame(exit_results),
-            use_container_width=True,
-            hide_index=True,
-        )
-
-        st.markdown(
-            "##### 💰 賣出平倉入帳（自動扣 2.8 折手續費＋證交稅並寫入損益表）"
-        )
-        hold_opts = [
-            f"{h['代號']} {resolve_stock_name(h['代號'], live_map)} "
-            f"({h['目前持有股數']}股 @ {h['買進均價']})"
-            for h in st.session_state["saved_holdings"]
-        ]
-        sel_i = st.selectbox(
-            "選擇賣出庫存",
-            options=list(range(len(hold_opts))),
-            format_func=lambda i: hold_opts[i],
-            key="settle_sel_idx",
-        )
-        tgt_h = st.session_state["saved_holdings"][sel_i]
-
-        with st.form("settle_sell_form"):
-            sc1, sc2, sc3 = st.columns([2, 2, 2])
-            sell_sh_in = sc1.number_input(
-                "賣出股數",
-                min_value=1,
-                max_value=int(tgt_h["目前持有股數"]),
-                value=int(tgt_h["目前持有股數"]),
-                step=1,
+    with sub_real:
+        if sell_records:
+            df_real = pd.DataFrame(sell_records)[
+                [
+                    "交易日期",
+                    "代號",
+                    "名稱",
+                    "股數",
+                    "買進成本",
+                    "成交價",
+                    "手續費",
+                    "證交稅",
+                    "收付淨額",
+                    "稅後已實現損益",
+                    "報酬率(%)",
+                    "備註",
+                ]
+            ].rename(
+                columns={
+                    "股數": "賣出股數",
+                    "成交價": "賣出成交價",
+                    "收付淨額": "賣出淨入帳",
+                }
             )
-            sell_px_in = sc2.number_input(
-                "實際賣出成交價",
-                min_value=0.01,
-                value=float(tgt_h["買進均價"]),
-                step=0.05,
-                format="%.2f",
-            )
-            settle_btn = sc3.form_submit_button(
-                "確認賣出並入帳現金",
+            st.dataframe(
+                df_real.iloc[::-1],
                 use_container_width=True,
+                hide_index=True,
+                column_config={
+                    "賣出股數": st.column_config.NumberColumn(
+                        "賣出股數", format="%,d"
+                    ),
+                    "買進成本": st.column_config.NumberColumn(
+                        "買進成本", format="%,d"
+                    ),
+                    "賣出成交價": st.column_config.NumberColumn(
+                        "賣出成交價", format="%.2f"
+                    ),
+                    "手續費": st.column_config.NumberColumn(
+                        "手續費", format="%,d"
+                    ),
+                    "證交稅": st.column_config.NumberColumn(
+                        "證交稅", format="%,d"
+                    ),
+                    "賣出淨入帳": st.column_config.NumberColumn(
+                        "賣出淨入帳", format="%,d"
+                    ),
+                    "稅後已實現損益": st.column_config.NumberColumn(
+                        "稅後已實現損益", format="%,d"
+                    ),
+                    "報酬率(%)": st.column_config.NumberColumn(
+                        "報酬率", format="%.2f%%"
+                    ),
+                },
+            )
+        else:
+            st.info(
+                "尚無已實現損益紀錄；執行「賣出平倉入帳」或手動補登後將自動彙整於此。"
             )
 
-        if settle_btn:
-            c_sold = tgt_h["代號"]
-            o_buy = float(tgt_h["買進均價"])
-            o_sh = int(tgt_h["目前持有股數"])
-            s_nm = resolve_stock_name(c_sold, live_map)
-
-            s_info = calc_sell_detail(
-                c_sold, sell_px_in, sell_sh_in
-            )
-            b_cost = calc_buy_detail(o_buy, sell_sh_in)[
-                "total_cost"
-            ]
-            r_pnl = s_info["net_proceeds"] - b_cost
-            r_roi = (
-                round((r_pnl / b_cost * 100), 2)
-                if b_cost > 0
-                else 0.0
-            )
-
-            new_cash = (
-                int(st.session_state["saved_base_cash"])
-                + r_pnl
-            )
-            upd_list = []
-            for idx_h, h_it in enumerate(
-                st.session_state["saved_holdings"]
-            ):
-                if idx_h == sel_i:
-                    rem = o_sh - int(sell_sh_in)
-                    if rem > 0:
-                        upd_list.append({
-                            "代號": c_sold,
-                            "買進均價": o_buy,
-                            "目前持有股數": rem,
-                        })
-                else:
-                    upd_list.append(h_it)
-
-            st.session_state["trade_history"].append({
-                "交易日期": datetime.datetime.now(
-                    TW_TZ
-                ).strftime("%Y-%m-%d"),
-                "類別": "賣出",
-                "代號": c_sold,
-                "名稱": s_nm,
-                "成交價": round(float(sell_px_in), 2),
-                "股數": int(sell_sh_in),
-                "成交價金": s_info["gross"],
-                "手續費": s_info["fee"],
-                "證交稅": s_info["tax"],
-                "收付淨額": s_info["net_proceeds"],
-                "買進成本": b_cost,
-                "稅後已實現損益": r_pnl,
-                "報酬率(%)": r_roi,
-                "備註": f"平倉結算(買均 {o_buy:.2f})",
-            })
-
-            st.session_state["saved_base_cash"] = new_cash
-            st.session_state["saved_holdings"] = upd_list
-            st.session_state["editor_version"] += 1
-            persist_state(
-                new_cash,
-                upd_list,
-                st.session_state["trade_history"],
-            )
-            st.rerun()
-
-# ==========================================================
-# 9. 第四階段（Stage 4）：帳戶損益總表與買進賣出交易帳本
-# ==========================================================
-st.markdown("---")
-st.subheader("📊 第四階段（Stage 4）：帳戶損益總表與買賣交易帳本")
-
-hist_list = st.session_state["trade_history"]
-sell_records = [
-    x for x in hist_list if x.get("類別") == "賣出"
-]
-total_realized_pnl = sum(
-    int(x.get("稅後已實現損益", 0)) for x in sell_records
-)
-win_trades = sum(
-    1
-    for x in sell_records
-    if int(x.get("稅後已實現損益", 0)) > 0
-)
-win_rate_pct = (
-    (win_trades / len(sell_records) * 100)
-    if sell_records
-    else 0.0
-)
-unrealized_roi_pct = (
-    (calc_unrealized_net_pnl / total_buy_cost * 100)
-    if total_buy_cost > 0
-    else 0.0
-)
-total_cum_pnl = (
-    calc_unrealized_net_pnl + total_realized_pnl
-)
-
-p_c1, p_c2, p_c3, p_c4 = st.columns(4)
-p_c1.metric(
-    "庫存未實現淨損益（稅後）",
-    f"{calc_unrealized_net_pnl:+,} 元",
-    f"{unrealized_roi_pct:+.2f}%"
-    if total_buy_cost > 0
-    else "無庫存",
-)
-p_c2.metric(
-    "累計已實現淨損益（稅後）",
-    f"{total_realized_pnl:+,} 元",
-    f"共 {len(sell_records)} 筆平倉",
-)
-p_c3.metric(
-    "帳戶總累計淨損益",
-    f"{total_cum_pnl:+,} 元",
-)
-p_c4.metric(
-    "已平倉勝率",
-    f"{win_rate_pct:.1f}%",
-    f"{win_trades} 勝 / {len(sell_records) - win_trades} 負"
-    if sell_records
-    else "尚無平倉",
-)
-
-tab_unr, tab_real, tab_ledger = st.tabs([
-    "📈 未實現損益表（目前庫存）",
-    "💰 已實現損益表（平倉結算）",
-    "📒 完整買進／賣出交易明細帳本",
-])
-
-with tab_unr:
-    if unrealized_rows:
-        df_unr = pd.DataFrame(unrealized_rows)
-        st.dataframe(
-            df_unr,
-            use_container_width=True,
-            hide_index=True,
-        )
-    else:
-        st.info("目前帳戶空手，尚無未實現損益庫存。")
-
-with tab_real:
-    if sell_records:
-        df_real = pd.DataFrame(sell_records)[
-            [
-                "交易日期",
-                "代號",
-                "名稱",
-                "股數",
-                "買進成本",
-                "成交價",
-                "手續費",
-                "證交稅",
-                "收付淨額",
-                "稅後已實現損益",
-                "報酬率(%)",
-                "備註",
-            ]
-        ].rename(
-            columns={
-                "股數": "賣出股數",
-                "成交價": "賣出成交價",
-                "收付淨額": "賣出淨入帳",
-            }
-        )
-        st.dataframe(
-            df_real.iloc[::-1],
-            use_container_width=True,
-            hide_index=True,
-        )
-    else:
-        st.info(
-            "尚無已實現損益紀錄；執行「賣出平倉入帳」或手動補登後將自動彙整於此。"
-        )
-
-with tab_ledger:
-    if hist_list:
-        df_hist = pd.DataFrame(hist_list)
-        st.dataframe(
-            df_hist.iloc[::-1],
-            use_container_width=True,
-            hide_index=True,
-        )
-    else:
-        st.info("目前尚無任何買進或賣出歷史紀錄。")
-
-    with st.expander("➕ 手動補登歷史買進／賣出紀錄"):
-        with st.form("manual_trade_log_form"):
-            mc1, mc2, mc3, mc4 = st.columns(4)
-            m_date = mc1.date_input(
-                "交易日期",
-                value=datetime.datetime.now(TW_TZ).date(),
-            )
-            m_type = mc2.selectbox(
-                "交易類別", options=["買進", "賣出"]
-            )
-            m_code = mc3.text_input("股票代號 (如 2330)")
-            m_shares = mc4.number_input(
-                "成交股數", min_value=1, value=100, step=1
-            )
-
-            mc5, mc6, mc7 = st.columns([2, 2, 3])
-            m_price = mc5.number_input(
-                "成交單價",
-                min_value=0.01,
-                value=100.0,
-                step=0.05,
-                format="%.2f",
-            )
-            m_buy_avg = mc6.number_input(
-                "原買進均價（僅賣出需填）",
-                min_value=0.0,
-                value=0.0,
-                step=0.05,
-                format="%.2f",
-            )
-            m_note = mc7.text_input(
-                "備註說明", value="手動補登紀錄"
-            )
-
-            m_submit = st.form_submit_button(
-                "💾 寫入交易明細帳本",
+    with sub_ledger:
+        if hist_list:
+            df_hist = pd.DataFrame(hist_list)
+            st.dataframe(
+                df_hist.iloc[::-1],
                 use_container_width=True,
+                hide_index=True,
+                column_config={
+                    "成交價": st.column_config.NumberColumn(
+                        "成交價", format="%.2f"
+                    ),
+                    "股數": st.column_config.NumberColumn(
+                        "股數", format="%,d"
+                    ),
+                    "成交價金": st.column_config.NumberColumn(
+                        "成交價金", format="%,d"
+                    ),
+                    "手續費": st.column_config.NumberColumn(
+                        "手續費", format="%,d"
+                    ),
+                    "證交稅": st.column_config.NumberColumn(
+                        "證交稅", format="%,d"
+                    ),
+                    "收付淨額": st.column_config.NumberColumn(
+                        "收付淨額", format="%,d"
+                    ),
+                    "買進成本": st.column_config.NumberColumn(
+                        "買進成本", format="%,d"
+                    ),
+                    "稅後已實現損益": st.column_config.NumberColumn(
+                        "稅後已實現損益", format="%,d"
+                    ),
+                    "報酬率(%)": st.column_config.NumberColumn(
+                        "報酬率", format="%.2f%%"
+                    ),
+                },
             )
-
-        if m_submit:
-            c_clean = strip_suffix(m_code)
-            if c_clean:
-                nm_clean = resolve_stock_name(
-                    c_clean, live_map
-                )
-                if m_type == "買進":
-                    bd = calc_buy_detail(m_price, m_shares)
-                    rec_item = {
-                        "交易日期": m_date.strftime(
-                            "%Y-%m-%d"
-                        ),
-                        "類別": "買進",
-                        "代號": c_clean,
-                        "名稱": nm_clean,
-                        "成交價": round(float(m_price), 2),
-                        "股數": int(m_shares),
-                        "成交價金": bd["gross"],
-                        "手續費": bd["fee"],
-                        "證交稅": 0,
-                        "收付淨額": -bd["total_cost"],
-                        "買進成本": bd["total_cost"],
-                        "稅後已實現損益": 0,
-                        "報酬率(%)": 0.0,
-                        "備註": m_note,
-                    }
-                else:
-                    sd = calc_sell_detail(
-                        c_clean, m_price, m_shares
-                    )
-                    ref_buy = (
-                        m_buy_avg
-                        if m_buy_avg > 0
-                        else m_price
-                    )
-                    bc = calc_buy_detail(
-                        ref_buy, m_shares
-                    )["total_cost"]
-                    rpnl = sd["net_proceeds"] - bc
-                    rroi = (
-                        round((rpnl / bc * 100), 2)
-                        if bc > 0
-                        else 0.0
-                    )
-                    rec_item = {
-                        "交易日期": m_date.strftime(
-                            "%Y-%m-%d"
-                        ),
-                        "類別": "賣出",
-                        "代號": c_clean,
-                        "名稱": nm_clean,
-                        "成交價": round(float(m_price), 2),
-                        "股數": int(m_shares),
-                        "成交價金": sd["gross"],
-                        "手續費": sd["fee"],
-                        "證交稅": sd["tax"],
-                        "收付淨額": sd["net_proceeds"],
-                        "買進成本": bc,
-                        "稅後已實現損益": rpnl,
-                        "報酬率(%)": rroi,
-                        "備註": m_note,
-                    }
-
-                st.session_state["trade_history"].append(
-                    rec_item
-                )
-                persist_state(
-                    st.session_state["saved_base_cash"],
-                    st.session_state["saved_holdings"],
-                    st.session_state["trade_history"],
-                )
-                st.rerun()
-
-    if hist_list:
-        with st.expander("🗑️ 刪除誤記之單筆交易紀錄"):
-            del_opts = [
-                f"#{i+1} | {r['交易日期']} | {r['類別']} | "
-                f"{r['代號']} {r['名稱']} | {r['股數']}股 @ {r['成交價']}"
-                for i, r in enumerate(hist_list)
-            ]
-            del_idx = st.selectbox(
-                "選擇要刪除的紀錄",
-                options=list(range(len(del_opts))),
-                format_func=lambda i: del_opts[i],
-                key="del_hist_idx",
-            )
-            if st.button("確認刪除此筆紀錄"):
-                st.session_state["trade_history"].pop(
-                    del_idx
-                )
-                persist_state(
-                    st.session_state["saved_base_cash"],
-                    st.session_state["saved_holdings"],
-                    st.session_state["trade_history"],
-                )
-                st.rerun()
+        else:
+            st.info("目前尚無任何買進或賣出歷史紀錄。")
