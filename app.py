@@ -148,7 +148,7 @@ STOCK_UNIVERSE = {
     "2886.TW": ("兆豐金", "金控"),
     "2884.TW": ("玉山金", "金控"),
 
-    # ================= 新增 100 檔（不重複・避開金融業） =================
+    # ================= 新增 100 檔（已修正上市/上櫃後綴） =================
     # 晶圓與矽晶圓 (6)
     "5347.TWO": ("世界", "半導體晶圓"),
     "6770.TW": ("力積電", "半導體晶圓"),
@@ -166,7 +166,7 @@ STOCK_UNIVERSE = {
     # 半導體設備與特用化學 (10)
     "6640.TWO": ("均華", "半導體設備"),
     "5443.TWO": ("均豪", "半導體設備"),
-    "3402.TW": ("漢科", "半導體設備"),
+    "3402.TWO": ("漢科", "半導體設備"),
     "2404.TW": ("漢唐", "半導體設備"),
     "6196.TW": ("帆宣", "半導體設備"),
     "3563.TWO": ("牧德", "半導體設備"),
@@ -211,7 +211,7 @@ STOCK_UNIVERSE = {
     "8996.TW": ("高力", "散熱"),
     "3013.TW": ("晟銘電", "伺服器機殼"),
     "8210.TW": ("勤誠", "伺服器機殼"),
-    "6117.TWO": ("迎廣", "伺服器機殼"),
+    "6117.TW": ("迎廣", "伺服器機殼"),
     "2059.TW": ("川湖", "伺服器導軌"),
     "6805.TW": ("富世達", "軸承樞紐"),
     "3376.TW": ("新日興", "軸承樞紐"),
@@ -429,7 +429,7 @@ if "editor_version" not in st.session_state:
 
 
 # ==========================================================
-# 4. 證交所官方歷史日線＋即時報價＋Yahoo 備援三引擎
+# 4. 證交所官方歷史日線＋即時報價＋Yahoo 補抓重試引擎
 # ==========================================================
 def clean_df(df: pd.DataFrame) -> pd.DataFrame:
     if df is None or df.empty:
@@ -778,11 +778,14 @@ def fetch_all_market_data():
     start_dt = (
         tw_now.date() - datetime.timedelta(days=180)
     ).strftime("%Y-%m-%d")
+    retry_start_dt = (
+        tw_now.date() - datetime.timedelta(days=220)
+    ).strftime("%Y-%m-%d")
 
     tickers = list(STOCK_UNIVERSE.keys())
     live_map = fetch_twse_realtime_quotes(tickers)
 
-    # 1. 加權指數：優先取證交所官方歷史日線，補足 Yahoo 早盤缺漏昨日 K 棒問題
+    # 1. 加權指數：優先取證交所官方歷史日線
     taiex_twse = fetch_twse_taiex_history(tw_now)
     if len(taiex_twse) >= 60:
         taiex_base = taiex_twse
@@ -837,7 +840,30 @@ def fetch_all_market_data():
         )
     etf_df = add_indicators(etf_base)
 
-    # 3. 200 檔觀察池：Yahoo 批次歷史日線＋證交所官方昨收自動補齊＋即時盤中合成
+    # 3. 200 檔觀察池：第一輪併發批次下載
+    stock_dict = {}
+
+    def _extract_batch(batch_df, target_list):
+        if batch_df is None or batch_df.empty:
+            return
+        for t in target_list:
+            if t in stock_dict:
+                continue
+            sub = pd.DataFrame()
+            if isinstance(batch_df.columns, pd.MultiIndex):
+                if t in batch_df.columns.get_level_values(0):
+                    sub = batch_df[t]
+            elif len(target_list) == 1:
+                sub = batch_df
+            cdf = clean_df(sub)
+            c = strip_suffix(t)
+            if c in live_map:
+                cdf = merge_live_bar(
+                    cdf, live_map[c], prev_trade_date
+                )
+            if len(cdf) >= 65:
+                stock_dict[t] = add_indicators(cdf)
+
     raw_batch = yf.download(
         tickers,
         start=start_dt,
@@ -847,26 +873,43 @@ def fetch_all_market_data():
         progress=False,
         threads=True,
     )
+    _extract_batch(raw_batch, tickers)
 
-    stock_dict = {}
-    for t in tickers:
-        if (
-            isinstance(raw_batch.columns, pd.MultiIndex)
-            and t in raw_batch.columns.get_level_values(0)
-        ):
-            cdf = clean_df(raw_batch[t])
-            c = strip_suffix(t)
-            if c in live_map:
-                cdf = merge_live_bar(
-                    cdf, live_map[c], prev_trade_date
-                )
-            if len(cdf) >= 65:
-                stock_dict[t] = add_indicators(cdf)
+    # 4. 針對漏抓或日線不足標的，以單執行緒放寬天數自動補抓一輪
+    retry_tickers = [
+        t for t in tickers if t not in stock_dict
+    ]
+    if retry_tickers:
+        time.sleep(0.3)
+        raw_retry = yf.download(
+            retry_tickers,
+            start=retry_start_dt,
+            end=end_dt,
+            group_by="ticker",
+            auto_adjust=False,
+            progress=False,
+            threads=False,
+        )
+        _extract_batch(raw_retry, retry_tickers)
+
+    missing_list = [
+        f"{strip_suffix(t)}{STOCK_UNIVERSE[t][0]}"
+        for t in tickers
+        if t not in stock_dict
+    ]
 
     now_str = tw_now.strftime("%Y-%m-%d %H:%M:%S")
     live_ok = len(live_map) > 0
     tick_t = live_map.get("^TWII", {}).get("time", "")
-    return taiex, etf_df, stock_dict, now_str, live_ok, tick_t
+    return (
+        taiex,
+        etf_df,
+        stock_dict,
+        missing_list,
+        now_str,
+        live_ok,
+        tick_t,
+    )
 
 
 # ==========================================================
@@ -895,6 +938,7 @@ with st.spinner(
         taiex,
         etf_df,
         stock_dict,
+        missing_list,
         fetch_time,
         live_active,
         live_tick_time,
@@ -1025,9 +1069,15 @@ quote_badge = (
     if live_active
     else "🟡 證交所盤後／備援報價（非盤中或連線延遲）"
 )
+missing_note = (
+    f" ｜ ⚠️ 未載入：{', '.join(missing_list)}"
+    if missing_list
+    else ""
+)
 st.info(
     f"""資料基準日：**{latest_dt}** ｜ {quote_badge} ｜
-    更新時間：{fetch_time} ｜ 成功載入：**{len(stock_dict)} / {TOTAL_UNIVERSE} 檔**"""
+    更新時間：{fetch_time} ｜
+    成功載入：**{len(stock_dict)} / {TOTAL_UNIVERSE} 檔**{missing_note}"""
 )
 
 bull_switch = (
