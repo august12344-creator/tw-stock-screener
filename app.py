@@ -1302,7 +1302,7 @@ for item in st.session_state["saved_holdings"]:
 
 
 # ==========================================================
-# 6. 側邊欄：國泰證券交割帳戶與風控同步（精簡聚焦交易風控）
+# 6. 側邊欄：國泰證券交割帳戶與風控同步
 # ==========================================================
 st.sidebar.markdown("### 💼 帳戶資金與風控參數")
 base_cash_input = st.sidebar.number_input(
@@ -1986,6 +1986,8 @@ with tab_pos:
                 "代號": "0050",
                 "名稱": disp_name,
                 "買進日期": saved_bdate or "-",
+                "持有股數": shares,
+                "買進均價": round(buy_p, 2),
                 "買進總成本(含費)": b_det["total_cost"],
                 "最新成交價": round(curr_c, 2),
                 "預估賣出稅費": s_det["total_deduct"],
@@ -2034,6 +2036,8 @@ with tab_pos:
                 "代號": raw_code,
                 "名稱": disp_name,
                 "買進日期": saved_bdate or "-",
+                "持有股數": shares,
+                "買進均價": round(buy_p, 2),
                 "買進總成本(含費)": b_det["total_cost"],
                 "最新成交價": (
                     round(live_c, 2) if live_c else None
@@ -2202,6 +2206,8 @@ with tab_pos:
             "代號": raw_code,
             "名稱": s_name,
             "買進日期": saved_bdate or f"{resolved_dt_str}(推)",
+            "持有股數": shares,
+            "買進均價": round(buy_p, 2),
             "買進總成本(含費)": b_det["total_cost"],
             "最新成交價": round(curr_c, 2),
             "預估賣出稅費": s_det["total_deduct"],
@@ -2219,6 +2225,12 @@ with tab_pos:
             use_container_width=True,
             hide_index=True,
             column_config={
+                "持有股數": st.column_config.NumberColumn(
+                    "持有股數", format="%,d"
+                ),
+                "買進均價": st.column_config.NumberColumn(
+                    "買進均價", format="%.2f"
+                ),
                 "買進總成本(含費)": st.column_config.NumberColumn(
                     "買進總成本", format="%,d"
                 ),
@@ -2246,12 +2258,12 @@ with tab_pos:
             },
         )
     else:
-        st.info("目前帳戶空手，無待檢核庫存。請於下方編輯器新增買進部位。")
+        st.info("目前帳戶空手，無待檢核庫存。請於下方編輯器新增買進部位並點擊儲存。")
 
     st.markdown("---")
     st.markdown("##### ✏️ 庫存部位編輯器（精準鎖定買進日與停損價）")
     st.caption(
-        "輸入「股票代號、買進日期、買進均價、持有股數」；「初始停損價」填 0 代表由買進日均線/5日低點自動計算，填入具體價格則永久鎖定該停損線以精算 +1R。"
+        "輸入「股票代號、買進日期、買進均價、持有股數」後務必點擊「💾 儲存庫存並同步更新資金」；「初始停損價」填 0 代表由買進日均線/5日低點自動計算。"
     )
 
     with st.form("stage3_holdings_form"):
