@@ -35,8 +35,25 @@ def inject_terminal_css():
             background-color: #0E1117;
             color: #E6EDF3;
         }
+        /* 修正頂部工具列背景與高度，避免遮擋主畫面標題與按鈕 */
+        header[data-testid="stHeader"] {
+            background-color: rgba(14, 17, 23, 0.92) !important;
+            backdrop-filter: blur(6px);
+            border-bottom: 1px solid #1F242D;
+        }
+        /* 確保左上角側邊欄展開按鈕清晰可見且可點擊 */
+        [data-testid="stSidebarCollapsedControl"] {
+            color: #E6EDF3 !important;
+            background-color: #161B22 !important;
+            border: 1px solid #2A313D !important;
+            border-radius: 6px !important;
+            top: 0.65rem !important;
+            left: 0.75rem !important;
+            z-index: 999999 !important;
+        }
+        /* 預留足夠頂部安全距離，徹底解決上方被卡畫面問題 */
         .block-container {
-            padding-top: 1.2rem;
+            padding-top: 3.8rem !important;
             padding-bottom: 2rem;
             max-width: 1480px;
         }
@@ -70,6 +87,7 @@ def inject_terminal_css():
             border-left: 4px solid #3B82F6;
             border-radius: 6px;
             padding: 8px 14px;
+            margin-top: 6px;
             margin-bottom: 12px;
             font-size: 0.86rem;
             color: #C9D1D9;
@@ -1334,13 +1352,13 @@ if has_holdings:
 # ==========================================================
 # 7. 頂部常駐決策看板（Terminal HUD + 大盤多空燈號）
 # ==========================================================
-hdr_c1, hdr_c2 = st.columns([5, 1])
+hdr_c1, hdr_c2 = st.columns([5, 1], vertical_alignment="center")
 with hdr_c1:
     st.markdown(
-        "## 📈 台股雙段順勢波段策略終端 `v5.5`"
+        "<h2 style='margin: 0; padding: 0; font-size: 1.65rem;'>📈 台股雙段順勢波段策略終端 <code>v5.5</code></h2>",
+        unsafe_allow_html=True,
     )
 with hdr_c2:
-    st.write("")
     if st.button(
         "⚡ 刷新即時報價", use_container_width=True
     ):
