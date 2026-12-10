@@ -1,6 +1,8 @@
 import os
+import re
 import json
 import math
+import time
 import datetime
 import urllib3
 import requests
@@ -42,6 +44,7 @@ CONFIG = {
     "etf_max_stop_pct": 0.05,      # 0050 停損降載門檻 5%
     "breakeven_buffer": 1.005,     # +0.5% 含稅保本線
 }
+
 STOCK_UNIVERSE = {
     # ================= 原有 100 檔（完整保留） =================
     "2330.TW": ("台積電", "半導體晶圓"),
@@ -259,6 +262,7 @@ STOCK_UNIVERSE = {
     "6446.TW": ("藥華藥", "生技醫療"),
 }
 
+TOTAL_UNIVERSE = len(STOCK_UNIVERSE)
 ALL_SECTORS = sorted(
     list({v[1] for v in STOCK_UNIVERSE.values()})
 )
@@ -268,6 +272,10 @@ DATA_FILE = "portfolio_data.json"
 # ==========================================================
 # 2. K線型態精準判讀與國泰證券稅費核算模組
 # ==========================================================
+def strip_suffix(code: str) -> str:
+    return re.sub(r"\.TWO?$", "", str(code).strip())
+
+
 def classify_kline(
     open_p: float,
     high_p: float,
@@ -301,13 +309,7 @@ def classify_kline(
 
 
 def is_etf_code(code: str) -> bool:
-    c = (
-        str(code)
-        .strip()
-        .replace(".TW", "")
-        .replace(".TWO", "")
-    )
-    return c.startswith("00")
+    return strip_suffix(code).startswith("00")
 
 
 def calc_buy_detail(price: float, shares: int) -> dict:
@@ -388,7 +390,7 @@ def load_saved_state():
                 data.get("base_cash", 306564)
             )
             for item in data.get("holdings", []):
-                code = str(item.get("代號", "")).strip()
+                code = strip_suffix(item.get("代號", ""))
                 price = float(item.get("買進均價", 0.0))
                 sh = int(item.get("目前持有股數", 0))
                 if code and price > 0 and sh > 0:
@@ -467,7 +469,9 @@ def _parse_num(val):
         return None
 
 
-def _recent_month_tags(tw_now: datetime.datetime, n: int = 4) -> list:
+def _recent_month_tags(
+    tw_now: datetime.datetime, n: int = 4
+) -> list:
     tags = []
     y, m = tw_now.year, tw_now.month
     for _ in range(n):
@@ -479,7 +483,9 @@ def _recent_month_tags(tw_now: datetime.datetime, n: int = 4) -> list:
     return sorted(tags)
 
 
-def fetch_twse_taiex_history(tw_now: datetime.datetime) -> pd.DataFrame:
+def fetch_twse_taiex_history(
+    tw_now: datetime.datetime,
+) -> pd.DataFrame:
     rows = []
     headers = {
         "User-Agent": "Mozilla/5.0",
@@ -603,11 +609,10 @@ def add_indicators(df: pd.DataFrame) -> pd.DataFrame:
 def fetch_twse_realtime_quotes(tickers: list) -> dict:
     channels = ["tse_t00.tw", "tse_0050.tw"]
     for t in tickers:
+        c = strip_suffix(t)
         if t.endswith(".TW"):
-            c = t.replace(".TW", "")
             channels.append(f"tse_{c}.tw")
         elif t.endswith(".TWO"):
-            c = t.replace(".TWO", "")
             channels.append(f"otc_{c}.two")
 
     channels = sorted(list(set(channels)))
@@ -684,6 +689,7 @@ def fetch_twse_realtime_quotes(tickers: list) -> dict:
                     }
         except Exception:
             continue
+        time.sleep(0.05)
 
     return live_map
 
@@ -706,7 +712,6 @@ def merge_live_bar(
     if live_ts < last_ts:
         return df
 
-    # 若 Yahoo 歷史日線漏掉前一個交易日，自動以證交所官方昨收價補齊該日K棒，確保均線窗口精準
     if (
         prev_trade_date is not None
         and last_ts < prev_trade_date < live_ts
@@ -791,7 +796,6 @@ def fetch_all_market_data():
         )
         taiex_base = clean_df(taiex_raw)
 
-    # 取得官方前一個已完成交易日（用於偵測並補齊個股 Yahoo 缺漏的昨日日線）
     live_taiex_dt = (
         pd.to_datetime(live_map["^TWII"]["date"])
         if "^TWII" in live_map
@@ -833,7 +837,7 @@ def fetch_all_market_data():
         )
     etf_df = add_indicators(etf_base)
 
-    # 3. 100 檔觀察池：Yahoo 批次歷史日線＋證交所官方昨收自動補齊＋即時盤中合成
+    # 3. 200 檔觀察池：Yahoo 批次歷史日線＋證交所官方昨收自動補齊＋即時盤中合成
     raw_batch = yf.download(
         tickers,
         start=start_dt,
@@ -851,7 +855,7 @@ def fetch_all_market_data():
             and t in raw_batch.columns.get_level_values(0)
         ):
             cdf = clean_df(raw_batch[t])
-            c = t.replace(".TW", "").replace(".TWO", "")
+            c = strip_suffix(t)
             if c in live_map:
                 cdf = merge_live_bar(
                     cdf, live_map[c], prev_trade_date
@@ -884,7 +888,9 @@ with col_b2:
         st.cache_data.clear()
         st.rerun()
 
-with st.spinner("正在連線證交所即時行情與 100 檔觀察池..."):
+with st.spinner(
+    f"正在連線證交所即時行情與 {TOTAL_UNIVERSE} 檔觀察池..."
+):
     (
         taiex,
         etf_df,
@@ -912,7 +918,7 @@ for item in st.session_state["saved_holdings"]:
         total_buy_cost += b_det["total_cost"]
 
         matched_t = next(
-            (t for t in stock_dict if t.startswith(code + ".")),
+            (t for t in stock_dict if strip_suffix(t) == code),
             None,
         )
         if matched_t:
@@ -1021,7 +1027,7 @@ quote_badge = (
 )
 st.info(
     f"""資料基準日：**{latest_dt}** ｜ {quote_badge} ｜
-    更新時間：{fetch_time} ｜ 成功載入：**{len(stock_dict)} / 100 檔**"""
+    更新時間：{fetch_time} ｜ 成功載入：**{len(stock_dict)} / {TOTAL_UNIVERSE} 檔**"""
 )
 
 bull_switch = (
@@ -1167,9 +1173,9 @@ with st.expander(
                 未同時滿足空手與破底翻條件，維持觀望。"""
             )
 
-# --- Stage 2 100檔候選股掃描 ---
+# --- Stage 2 200檔候選股掃描 ---
 st.subheader(
-    "🎯 第二階段（Stage 2）：100 檔主流標的五道濾網掃描"
+    f"🎯 第二階段（Stage 2）：{TOTAL_UNIVERSE} 檔主流標的五道濾網掃描"
 )
 
 passed_rows = []
@@ -1254,7 +1260,7 @@ for ticker, sdf in stock_dict.items():
     sector_blocked = sector in held_sectors
 
     row_info = {
-        "代號": ticker.replace(".TW", "").replace(".TWO", ""),
+        "代號": strip_suffix(ticker),
         "名稱": name,
         "所屬族群": sector,
         "族群風控": (
@@ -1305,7 +1311,7 @@ if passed_rows:
     )
 else:
     st.info(
-        """今日 100 檔觀察池中，尚無同時符合五道濾網
+        f"""今日 {TOTAL_UNIVERSE} 檔觀察池中，尚無同時符合五道濾網
         （含實體收黑與 3.5%~8% 停損距）的標的。"""
     )
 
@@ -1384,10 +1390,7 @@ with st.expander(
             raw_code = (
                 ""
                 if pd.isna(raw_v)
-                else str(raw_v)
-                .strip()
-                .replace(".TW", "")
-                .replace(".TWO", "")
+                else strip_suffix(raw_v)
             )
             bp_v = hrow.get("買進均價")
             buy_p = 0.0 if pd.isna(bp_v) else float(bp_v)
@@ -1476,7 +1479,7 @@ with st.expander(
             (
                 t
                 for t in stock_dict
-                if t.startswith(raw_code + ".")
+                if strip_suffix(t) == raw_code
             ),
             None,
         )
@@ -1487,7 +1490,7 @@ with st.expander(
             )
             exit_results.append({
                 "代號": raw_code,
-                "名稱": "非100檔觀察池",
+                "名稱": f"非{TOTAL_UNIVERSE}檔觀察池",
                 "買進總成本(含費)": f"{b_det['total_cost']:,}",
                 "最新成交價": "-",
                 "預估賣出稅費": f"{s_det['total_deduct']:,}",
