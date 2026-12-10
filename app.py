@@ -1,3 +1,4 @@
+import io
 import os
 import re
 import json
@@ -1105,6 +1106,238 @@ def fetch_all_market_data(extra_codes_tuple: tuple = ()):
     )
 
 
+def fetch_taifex_tx_history(
+    tw_now: datetime.datetime,
+) -> pd.DataFrame:
+    url = "https://www.taifex.com.tw/cht/3/futDataDown"
+    headers = {
+        "User-Agent": "Mozilla/5.0",
+        "Referer": "https://www.taifex.com.tw/cht/3/futDataDown",
+    }
+    frames = []
+    end_d = tw_now.date()
+    for _ in range(4):
+        start_d = end_d - datetime.timedelta(days=27)
+        payload = {
+            "down_type": "1",
+            "commodity_id": "TX",
+            "commodity_id2": "",
+            "queryStartDate": start_d.strftime("%Y/%m/%d"),
+            "queryEndDate": end_d.strftime("%Y/%m/%d"),
+        }
+        try:
+            resp = requests.post(
+                url,
+                data=payload,
+                headers=headers,
+                timeout=6,
+                verify=False,
+            )
+            if resp.status_code == 200 and resp.content:
+                try:
+                    raw_txt = resp.content.decode("cp950")
+                except Exception:
+                    raw_txt = resp.content.decode(
+                        "utf-8-sig", errors="ignore"
+                    )
+                if "交易日期" in raw_txt and "收盤價" in raw_txt:
+                    part_df = pd.read_csv(io.StringIO(raw_txt))
+                    frames.append(part_df)
+        except Exception:
+            pass
+        end_d = start_d - datetime.timedelta(days=1)
+
+    if not frames:
+        return pd.DataFrame()
+
+    raw_all = pd.concat(frames, ignore_index=True)
+    raw_all.columns = [
+        str(c).strip() for c in raw_all.columns
+    ]
+    req_cols = [
+        "交易日期",
+        "契約",
+        "到期月份(週別)",
+        "開盤價",
+        "最高價",
+        "最低價",
+        "收盤價",
+    ]
+    if not all(c in raw_all.columns for c in req_cols):
+        return pd.DataFrame()
+
+    df = raw_all[
+        raw_all["契約"].astype(str).str.strip() == "TX"
+    ].copy()
+    if "交易時段" in df.columns:
+        df = df[
+            df["交易時段"]
+            .astype(str)
+            .str.strip()
+            .str.contains("一般")
+        ]
+    df["到期月份(週別)"] = (
+        df["到期月份(週別)"].astype(str).str.strip()
+    )
+    df = df[~df["到期月份(週別)"].str.contains("/")]
+
+    for col in ["開盤價", "最高價", "最低價", "收盤價"]:
+        df[col] = pd.to_numeric(
+            df[col].astype(str).str.replace(",", "").str.strip(),
+            errors="coerce",
+        )
+    if "成交量" in df.columns:
+        df["成交量"] = (
+            pd.to_numeric(
+                df["成交量"]
+                .astype(str)
+                .str.replace(",", "")
+                .str.strip(),
+                errors="coerce",
+            )
+            .fillna(0.0)
+        )
+    else:
+        df["成交量"] = 0.0
+
+    df["Date"] = pd.to_datetime(
+        df["交易日期"].astype(str).str.strip(),
+        errors="coerce",
+    )
+    df = df.dropna(
+        subset=["Date", "開盤價", "最高價", "最低價", "收盤價"]
+    )
+    df = df[df["收盤價"] > 0]
+    if df.empty:
+        return pd.DataFrame()
+
+    df = df.sort_values(
+        by=["Date", "成交量", "到期月份(週別)"],
+        ascending=[True, False, True],
+    )
+    df = df.drop_duplicates(subset=["Date"], keep="first")
+    out = pd.DataFrame(
+        {
+            "Open": df["開盤價"].values,
+            "High": df["最高價"].values,
+            "Low": df["最低價"].values,
+            "Close": df["收盤價"].values,
+            "Volume": df["成交量"].values,
+        },
+        index=df["Date"].values,
+    )
+    out.index = pd.to_datetime(out.index).tz_localize(None)
+    out = out[~out.index.duplicated(keep="last")].sort_index()
+    return out
+
+
+def fetch_taifex_tx_realtime() -> dict:
+    url = "https://mis.taifex.com.tw/futures/api/getQuoteList"
+    headers = {
+        "User-Agent": "Mozilla/5.0",
+        "Referer": "https://mis.taifex.com.tw/futures/RegularSession/EquityIndices/FuturesDomestic/",
+        "Content-Type": "application/json",
+    }
+    for m_type in ("0", "1"):
+        payload = {
+            "MarketType": m_type,
+            "SymbolType": "F",
+            "KindID": "1",
+            "CID": "TXF",
+            "ExpireMonth": "",
+            "RowSize": "全部",
+            "PageNo": "",
+            "SortColumn": "",
+            "AscDesc": "A",
+        }
+        try:
+            resp = requests.post(
+                url,
+                json=payload,
+                headers=headers,
+                timeout=4,
+                verify=False,
+            )
+            if resp.status_code != 200:
+                continue
+            q_list = (
+                resp.json()
+                .get("RtData", {})
+                .get("QuoteList", [])
+            )
+            candidates = []
+            for q in q_list:
+                sym = str(q.get("SymbolID", "")).strip()
+                if (
+                    not sym.startswith("TXF")
+                    or sym.endswith("-P")
+                    or "/" in sym
+                    or len(sym) < 5
+                ):
+                    continue
+                last_px = (
+                    _parse_num(q.get("CLastPrice"))
+                    or _parse_num(q.get("CBuyPrice"))
+                    or _parse_num(q.get("CRefPrice"))
+                )
+                c_date = str(q.get("CDate", "")).strip()
+                if last_px and len(c_date) == 8:
+                    vol = (
+                        _parse_num(q.get("CTotalVolume"))
+                        or 0.0
+                    )
+                    candidates.append(
+                        (vol, sym, q, last_px, c_date)
+                    )
+
+            if candidates:
+                candidates.sort(
+                    key=lambda x: x[0], reverse=True
+                )
+                vol, sym, q, last_px, c_date = candidates[0]
+                open_px = (
+                    _parse_num(q.get("COpenPrice")) or last_px
+                )
+                high_px = (
+                    _parse_num(q.get("CHighPrice")) or last_px
+                )
+                low_px = (
+                    _parse_num(q.get("CLowPrice")) or last_px
+                )
+                prev_y = (
+                    _parse_num(q.get("CRefPrice")) or last_px
+                )
+                dt_fmt = (
+                    f"{c_date[:4]}-{c_date[4:6]}-{c_date[6:8]}"
+                )
+                return {
+                    "symbol": sym,
+                    "date": dt_fmt,
+                    "time": str(q.get("CTime", "")),
+                    "Open": open_px,
+                    "High": max(high_px, last_px, open_px),
+                    "Low": min(low_px, last_px, open_px),
+                    "Close": last_px,
+                    "Prev_Close": prev_y,
+                    "Volume": vol,
+                }
+        except Exception:
+            continue
+    return {}
+
+
+@st.cache_data(ttl=60)
+def fetch_tx_futures_data() -> pd.DataFrame:
+    tw_now = datetime.datetime.now(TW_TZ)
+    tx_base = fetch_taifex_tx_history(tw_now)
+    tx_live = fetch_taifex_tx_realtime()
+    if not tx_base.empty and tx_live:
+        tx_base = merge_live_bar(tx_base, tx_live)
+    if tx_base.empty:
+        return pd.DataFrame()
+    return add_indicators(tx_base)
+
+
 @st.cache_data(ttl=60)
 def scan_universe_technical(fetch_time_key: str, _stock_dict: dict):
     """獨立快取 200 檔技術指標初篩，避免互動操作時重複遍歷全市場"""
@@ -1216,6 +1449,7 @@ with st.spinner(
     ) = fetch_all_market_data(
         tuple(sorted(extra_codes_set))
     )
+    tx_df = fetch_tx_futures_data()
 
 if taiex.empty:
     st.error("無法取得加權指數數據，請稍後重試。")
@@ -1439,7 +1673,10 @@ idx_chg_pct = (
 
 
 def fmt_ma_delta(
-    curr_close: float, curr_ma: float, prev_ma: float
+    curr_close: float,
+    curr_ma: float,
+    prev_ma: float,
+    diff_label: str = "距指數",
 ) -> str:
     ma_chg = float(curr_ma - prev_ma)
     diff_pts = float(curr_close - curr_ma)
@@ -1448,7 +1685,7 @@ def fmt_ma_delta(
         if curr_ma > 0
         else 0.0
     )
-    return f"{ma_chg:+,.2f}（距指數 {diff_pts:+,.2f} / {bias_pct:+.2f}%）"
+    return f"{ma_chg:+,.2f}（{diff_label} {diff_pts:+,.2f} / {bias_pct:+.2f}%）"
 
 
 col1, col2, col3, col4, col5 = st.columns(5)
@@ -1490,6 +1727,90 @@ col5.metric(
     ),
     delta_color="inverse",
 )
+
+if not tx_df.empty:
+    tx_idx = tx_df.iloc[-1]
+    prev_tx_idx = (
+        tx_df.iloc[-2] if len(tx_df) >= 2 else tx_idx
+    )
+    tx_chg = float(tx_idx["Close"] - tx_idx["Prev_Close"])
+    tx_chg_pct = (
+        (tx_chg / float(tx_idx["Prev_Close"]) * 100)
+        if float(tx_idx["Prev_Close"]) > 0
+        else 0.0
+    )
+
+    tx_c1, tx_c2, tx_c3, tx_c4, tx_c5 = st.columns(5)
+    tx_c1.metric(
+        "台指期 TXF",
+        f"{tx_idx['Close']:,.0f}",
+        f"{tx_chg:+,.0f} ({tx_chg_pct:+.2f}%)",
+        delta_color="inverse",
+    )
+    tx_c2.metric(
+        "台指期 5MA",
+        f"{tx_idx['MA5']:,.2f}"
+        if pd.notna(tx_idx["MA5"])
+        else "N/A",
+        fmt_ma_delta(
+            tx_idx["Close"],
+            tx_idx["MA5"],
+            prev_tx_idx["MA5"],
+            "距台指",
+        )
+        if pd.notna(tx_idx["MA5"])
+        and pd.notna(prev_tx_idx["MA5"])
+        else None,
+        delta_color="inverse",
+    )
+    tx_c3.metric(
+        "台指期 10MA",
+        f"{tx_idx['MA10']:,.2f}"
+        if pd.notna(tx_idx["MA10"])
+        else "N/A",
+        fmt_ma_delta(
+            tx_idx["Close"],
+            tx_idx["MA10"],
+            prev_tx_idx["MA10"],
+            "距台指",
+        )
+        if pd.notna(tx_idx["MA10"])
+        and pd.notna(prev_tx_idx["MA10"])
+        else None,
+        delta_color="inverse",
+    )
+    tx_c4.metric(
+        "台指期 20MA",
+        f"{tx_idx['MA20']:,.2f}"
+        if pd.notna(tx_idx["MA20"])
+        else "N/A",
+        fmt_ma_delta(
+            tx_idx["Close"],
+            tx_idx["MA20"],
+            prev_tx_idx["MA20"],
+            "距台指",
+        )
+        if pd.notna(tx_idx["MA20"])
+        and pd.notna(prev_tx_idx["MA20"])
+        else None,
+        delta_color="inverse",
+    )
+    tx_c5.metric(
+        "台指期 60MA",
+        f"{tx_idx['MA60']:,.2f}"
+        if pd.notna(tx_idx["MA60"])
+        else "N/A",
+        fmt_ma_delta(
+            tx_idx["Close"],
+            tx_idx["MA60"],
+            prev_tx_idx["MA60"],
+            "距台指",
+        )
+        if pd.notna(tx_idx["MA60"])
+        and pd.notna(prev_tx_idx["MA60"])
+        else None,
+        delta_color="inverse",
+    )
 
 if bull_switch:
     st.success(
