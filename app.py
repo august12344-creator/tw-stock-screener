@@ -2,6 +2,7 @@ import os
 import io
 import json
 import math
+import base64
 import datetime
 import urllib3
 import requests
@@ -429,7 +430,6 @@ def parse_pnl_csv(file_bytes: bytes):
     if not records:
         return [], "CSV 內未解析出任何有效的已平倉交易列。"
 
-    # 依平倉日期由舊到新穩定排序（匯出 CSV 時為最新在最上方）
     records_sorted = sorted(
         records[::-1], key=lambda x: x["平倉日期"]
     )
@@ -437,56 +437,217 @@ def parse_pnl_csv(file_bytes: bytes):
 
 
 # ==========================================================
-# 3. 本地安全存檔與狀態初始化（含已實現損益紀錄）
+# 3. GitHub 雲端永久存檔引擎 + 本機備援初始化
 # ==========================================================
-def load_saved_state():
-    default_cash = INITIAL_CAPITAL
+def get_github_cfg():
+    try:
+        token = str(
+            st.secrets.get("GITHUB_TOKEN", "")
+        ).strip()
+        repo = str(
+            st.secrets.get("GITHUB_REPO", "")
+        ).strip()
+        branch = str(
+            st.secrets.get("GITHUB_BRANCH", "main")
+        ).strip()
+        if token and repo:
+            return {
+                "token": token,
+                "repo": repo,
+                "branch": branch or "main",
+            }
+    except Exception:
+        pass
+    return None
+
+
+def gh_headers(token: str) -> dict:
+    return {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+
+
+def github_load_json(cfg: dict):
+    url = (
+        f"https://api.github.com/repos/{cfg['repo']}"
+        f"/contents/{DATA_FILE}?ref={cfg['branch']}"
+    )
+    try:
+        resp = requests.get(
+            url, headers=gh_headers(cfg["token"]), timeout=6
+        )
+        if resp.status_code == 200:
+            res = resp.json()
+            sha = res.get("sha")
+            raw_b64 = res.get("content", "")
+            decoded = base64.b64decode(raw_b64).decode(
+                "utf-8"
+            )
+            return json.loads(decoded), sha, "ok"
+        if resp.status_code == 404:
+            return None, None, "not_found"
+        return None, None, f"http_{resp.status_code}"
+    except Exception as e:
+        return None, None, f"err_{e}"
+
+
+def github_save_json(cfg: dict, payload_obj: dict):
+    url = (
+        f"https://api.github.com/repos/{cfg['repo']}"
+        f"/contents/{DATA_FILE}"
+    )
+    json_str = json.dumps(
+        payload_obj, ensure_ascii=False, indent=2
+    )
+    b64_str = base64.b64encode(
+        json_str.encode("utf-8")
+    ).decode("ascii")
+    ts_now = datetime.datetime.now(TW_TZ).strftime(
+        "%Y-%m-%d %H:%M:%S"
+    )
+
+    sha = st.session_state.get("gh_file_sha")
+    if not sha:
+        _, fetched_sha, _ = github_load_json(cfg)
+        sha = fetched_sha
+
+    for attempt in range(2):
+        body = {
+            "message": f"chore: sync {DATA_FILE} ({ts_now})",
+            "content": b64_str,
+            "branch": cfg["branch"],
+        }
+        if sha:
+            body["sha"] = sha
+
+        try:
+            resp = requests.put(
+                url,
+                headers=gh_headers(cfg["token"]),
+                json=body,
+                timeout=8,
+            )
+            if resp.status_code in (200, 201):
+                new_sha = (
+                    resp.json()
+                    .get("content", {})
+                    .get("sha")
+                )
+                st.session_state["gh_file_sha"] = new_sha
+                st.session_state["gh_sync_status"] = (
+                    f"🟢 GitHub 雲端已同步（{ts_now[11:]}）"
+                )
+                return True
+            if resp.status_code == 409 and attempt == 0:
+                _, latest_sha, _ = github_load_json(cfg)
+                sha = latest_sha
+                continue
+            st.session_state["gh_sync_status"] = (
+                f"⚠️ GitHub 同步失敗（HTTP {resp.status_code}）"
+            )
+            return False
+        except Exception:
+            st.session_state["gh_sync_status"] = (
+                "⚠️ GitHub 連線逾時，已暫存本機"
+            )
+            return False
+    return False
+
+
+def parse_state_dict(data: dict):
+    cash_val = int(
+        data.get("base_cash", INITIAL_CAPITAL)
+    )
     holdings = []
-    trade_history = []
+    for item in data.get("holdings", []):
+        code = normalize_stock_code(item.get("代號", ""))
+        price = float(item.get("買進均價", 0.0))
+        sh = int(item.get("目前持有股數", 0))
+        if code and price > 0 and sh > 0:
+            holdings.append({
+                "代號": code,
+                "買進均價": price,
+                "目前持有股數": sh,
+            })
+    raw_hist = data.get("trade_history", [])
+    trade_history = (
+        raw_hist if isinstance(raw_hist, list) else []
+    )
+    return cash_val, holdings, trade_history
+
+
+def load_saved_state():
+    gh_cfg = get_github_cfg()
+    if gh_cfg:
+        gh_data, sha, status = github_load_json(gh_cfg)
+        st.session_state["gh_file_sha"] = sha
+        if gh_data is not None:
+            st.session_state["gh_sync_status"] = (
+                "🟢 GitHub 雲端永久同步已連線"
+            )
+            try:
+                with open(
+                    DATA_FILE, "w", encoding="utf-8"
+                ) as f:
+                    json.dump(
+                        gh_data,
+                        f,
+                        ensure_ascii=False,
+                        indent=2,
+                    )
+            except Exception:
+                pass
+            return parse_state_dict(gh_data)
+        if status == "not_found":
+            st.session_state["gh_sync_status"] = (
+                "🟢 GitHub 已連線（待首次寫入建立存檔）"
+            )
+        else:
+            st.session_state["gh_sync_status"] = (
+                f"⚠️ GitHub 讀取異常（{status}），改用本機檔"
+            )
+    else:
+        st.session_state["gh_sync_status"] = (
+            "🟡 本機暫存模式（未設定 GitHub Secrets）"
+        )
+
     if os.path.exists(DATA_FILE):
         try:
-            with open(DATA_FILE, "r", encoding="utf-8") as f:
+            with open(
+                DATA_FILE, "r", encoding="utf-8"
+            ) as f:
                 data = json.load(f)
-            default_cash = int(
-                data.get("base_cash", INITIAL_CAPITAL)
-            )
-            for item in data.get("holdings", []):
-                code = normalize_stock_code(
-                    item.get("代號", "")
-                )
-                price = float(item.get("買進均價", 0.0))
-                sh = int(item.get("目前持有股數", 0))
-                if code and price > 0 and sh > 0:
-                    holdings.append({
-                        "代號": code,
-                        "買進均價": price,
-                        "目前持有股數": sh,
-                    })
-            raw_hist = data.get("trade_history", [])
-            if isinstance(raw_hist, list):
-                trade_history = raw_hist
+            return parse_state_dict(data)
         except Exception:
             pass
-    return default_cash, holdings, trade_history
+
+    return INITIAL_CAPITAL, [], []
 
 
 def persist_state(
     base_cash: int, holdings: list, trade_history: list
 ):
+    payload_obj = {
+        "base_cash": int(base_cash),
+        "holdings": holdings,
+        "trade_history": trade_history,
+    }
     try:
         with open(DATA_FILE, "w", encoding="utf-8") as f:
             json.dump(
-                {
-                    "base_cash": int(base_cash),
-                    "holdings": holdings,
-                    "trade_history": trade_history,
-                },
+                payload_obj,
                 f,
                 ensure_ascii=False,
                 indent=2,
             )
     except Exception:
         pass
+
+    gh_cfg = get_github_cfg()
+    if gh_cfg:
+        github_save_json(gh_cfg, payload_obj)
 
 
 if "saved_base_cash" not in st.session_state:
@@ -805,9 +966,15 @@ for item in st.session_state["saved_holdings"]:
         )
 
 # ==========================================================
-# 6. 側邊欄：國泰證券交割帳戶與風控同步面板
+# 6. 側邊欄：國泰證券交割帳戶、風控同步與雲端備份狀態
 # ==========================================================
 st.sidebar.header("💼 國泰證券帳戶與風控同步")
+st.sidebar.caption(
+    st.session_state.get(
+        "gh_sync_status", "🟡 本機暫存模式"
+    )
+)
+
 base_cash_input = st.sidebar.number_input(
     "帳戶原始總資金（含已投入庫存成本，元）",
     min_value=0,
@@ -880,6 +1047,41 @@ is_empty_account = st.sidebar.checkbox(
 )
 if has_holdings:
     is_empty_account = False
+
+st.sidebar.markdown("---")
+if get_github_cfg():
+    if st.sidebar.button(
+        "☁️ 立即強制同步至 GitHub",
+        use_container_width=True,
+    ):
+        persist_state(
+            st.session_state["saved_base_cash"],
+            st.session_state["saved_holdings"],
+            st.session_state["saved_trade_history"],
+        )
+        st.rerun()
+
+full_backup_json = json.dumps(
+    {
+        "base_cash": int(
+            st.session_state["saved_base_cash"]
+        ),
+        "holdings": st.session_state["saved_holdings"],
+        "trade_history": st.session_state[
+            "saved_trade_history"
+        ],
+    },
+    ensure_ascii=False,
+    indent=2,
+).encode("utf-8")
+
+st.sidebar.download_button(
+    "📦 下載完整帳戶備份 (JSON)",
+    data=full_backup_json,
+    file_name="portfolio_data_backup.json",
+    mime="application/json",
+    use_container_width=True,
+)
 
 # ==========================================================
 # 7. 主畫面：報價來源狀態、大盤燈號與雙階段篩選結果
@@ -1202,7 +1404,7 @@ with st.expander(
     st.caption(
         """只需輸入「股票代號、買進均價、目前持有股數」，
         系統會自動計入 2.8 折手續費與證交稅（個股 0.3% / ETF 0.1%），
-        並同步更新左側現金與淨值。"""
+        並同步更新左側現金、淨值與雲端存檔。"""
     )
 
     with st.form("stage3_holdings_form"):
@@ -1630,7 +1832,7 @@ with st.expander(
             st.rerun()
 
 # ==========================================================
-# 9. 第四區塊：已實現損益表紀錄、CSV 匯出與雲端重啟還原
+# 9. 第四區塊：已實現損益表紀錄、CSV 匯出與還原備份
 # ==========================================================
 st.markdown("---")
 with st.expander(
@@ -1640,8 +1842,8 @@ with st.expander(
     hist_list = st.session_state["saved_trade_history"]
     if not hist_list:
         st.info(
-            """尚無已平倉損益紀錄。若雲端主機剛重啟清空紀錄，
-            可於下方直接上傳先前匯出的損益表 CSV 還原。"""
+            """尚無已平倉損益紀錄。完成設定 GitHub Secrets 後，
+            每次平倉都會永久保留；也可於下方上傳 CSV 或 JSON 還原。"""
         )
     else:
         df_hist = pd.DataFrame(hist_list)
@@ -1761,77 +1963,121 @@ with st.expander(
 
     st.markdown("---")
     st.markdown(
-        "##### 📤 上傳損益表 CSV 還原紀錄（雲端重啟備援）"
+        "##### 📤 上傳備份還原紀錄（支援損益表 CSV 或完整帳戶 JSON）"
     )
-    uploaded_csv = st.file_uploader(
-        "選擇先前匯出的 tw_swing_pnl_records.csv 檔案",
-        type=["csv"],
-        key=f"pnl_csv_up_{st.session_state['uploader_version']}",
+    uploaded_file = st.file_uploader(
+        "選擇 tw_swing_pnl_records.csv 或 portfolio_data_backup.json",
+        type=["csv", "json"],
+        key=f"pnl_up_{st.session_state['uploader_version']}",
     )
 
-    if uploaded_csv is not None:
-        parsed_recs, parse_err = parse_pnl_csv(
-            uploaded_csv.getvalue()
-        )
-        if parse_err:
-            st.error(parse_err)
-        else:
-            parsed_sum = sum(
-                int(r["稅後淨損益"]) for r in parsed_recs
-            )
-            st.success(
-                f"""已成功解析 **{len(parsed_recs)} 筆** 平倉紀錄，
-                檔案內累計稅後淨損益：**{parsed_sum:+,} 元**"""
-            )
-            st.dataframe(
-                pd.DataFrame(parsed_recs[::-1]).head(5),
-                use_container_width=True,
-                hide_index=True,
-            )
-
-            rc1, rc2, rc3 = st.columns([2.2, 2.3, 1.5])
-            restore_mode = rc1.selectbox(
-                "還原模式",
-                options=[
-                    "覆蓋現有紀錄（雲端重啟還原）",
-                    "合併附加至現有紀錄",
-                ],
-            )
-            sync_cash_opt = rc2.checkbox(
-                f"同步重算總資金（{INITIAL_CAPITAL:,}＋累計損益）",
-                value=(len(hist_list) == 0),
-            )
-            st.markdown("<br>", unsafe_allow_html=True)
-            if rc3.button(
-                "確認還原紀錄",
-                type="primary",
-                use_container_width=True,
-            ):
-                if restore_mode.startswith("覆蓋"):
-                    final_hist = parsed_recs
-                else:
-                    final_hist = list(hist_list) + parsed_recs
-
-                final_cash = int(
-                    st.session_state["saved_base_cash"]
+    if uploaded_file is not None:
+        fname = uploaded_file.name.lower()
+        if fname.endswith(".json"):
+            try:
+                j_obj = json.loads(
+                    uploaded_file.getvalue().decode("utf-8")
                 )
-                if sync_cash_opt:
-                    tot_pnl = sum(
-                        int(r["稅後淨損益"])
-                        for r in final_hist
+                j_cash, j_hold, j_hist = parse_state_dict(
+                    j_obj
+                )
+                st.success(
+                    f"""已解析完整備份檔：資金 **{j_cash:,} 元**、
+                    庫存 **{len(j_hold)} 檔**、平倉紀錄 **{len(j_hist)} 筆**"""
+                )
+                if st.button(
+                    "確認還原完整帳戶（含資金＋庫存＋損益）",
+                    type="primary",
+                ):
+                    st.session_state["saved_base_cash"] = (
+                        j_cash
                     )
-                    final_cash = INITIAL_CAPITAL + tot_pnl
+                    st.session_state["saved_holdings"] = (
+                        j_hold
+                    )
+                    st.session_state[
+                        "saved_trade_history"
+                    ] = j_hist
+                    st.session_state["editor_version"] += 1
+                    st.session_state[
+                        "uploader_version"
+                    ] += 1
+                    persist_state(
+                        j_cash, j_hold, j_hist
+                    )
+                    st.rerun()
+            except Exception as e:
+                st.error(f"JSON 備份檔解析失敗：{e}")
+        else:
+            parsed_recs, parse_err = parse_pnl_csv(
+                uploaded_file.getvalue()
+            )
+            if parse_err:
+                st.error(parse_err)
+            else:
+                parsed_sum = sum(
+                    int(r["稅後淨損益"])
+                    for r in parsed_recs
+                )
+                st.success(
+                    f"""已成功解析 **{len(parsed_recs)} 筆** 平倉紀錄，
+                    檔案內累計稅後淨損益：**{parsed_sum:+,} 元**"""
+                )
+                st.dataframe(
+                    pd.DataFrame(parsed_recs[::-1]).head(5),
+                    use_container_width=True,
+                    hide_index=True,
+                )
 
-                st.session_state["saved_base_cash"] = (
-                    final_cash
+                rc1, rc2, rc3 = st.columns([2.2, 2.3, 1.5])
+                restore_mode = rc1.selectbox(
+                    "還原模式",
+                    options=[
+                        "覆蓋現有紀錄",
+                        "合併附加至現有紀錄",
+                    ],
                 )
-                st.session_state["saved_trade_history"] = (
-                    final_hist
+                sync_cash_opt = rc2.checkbox(
+                    f"同步重算總資金（{INITIAL_CAPITAL:,}＋累計損益）",
+                    value=(len(hist_list) == 0),
                 )
-                st.session_state["uploader_version"] += 1
-                persist_state(
-                    final_cash,
-                    st.session_state["saved_holdings"],
-                    final_hist,
-                )
-                st.rerun()
+                st.markdown("<br>", unsafe_allow_html=True)
+                if rc3.button(
+                    "確認還原紀錄",
+                    type="primary",
+                    use_container_width=True,
+                ):
+                    if restore_mode.startswith("覆蓋"):
+                        final_hist = parsed_recs
+                    else:
+                        final_hist = (
+                            list(hist_list) + parsed_recs
+                        )
+
+                    final_cash = int(
+                        st.session_state["saved_base_cash"]
+                    )
+                    if sync_cash_opt:
+                        tot_pnl = sum(
+                            int(r["稅後淨損益"])
+                            for r in final_hist
+                        )
+                        final_cash = (
+                            INITIAL_CAPITAL + tot_pnl
+                        )
+
+                    st.session_state["saved_base_cash"] = (
+                        final_cash
+                    )
+                    st.session_state[
+                        "saved_trade_history"
+                    ] = final_hist
+                    st.session_state[
+                        "uploader_version"
+                    ] += 1
+                    persist_state(
+                        final_cash,
+                        st.session_state["saved_holdings"],
+                        final_hist,
+                    )
+                    st.rerun()
