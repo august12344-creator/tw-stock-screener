@@ -75,7 +75,7 @@ def get_fugle_session() -> requests.Session:
 # 1. 網頁基本設定與策略常數（國泰證券 2.8 折精準費率）
 # ==========================================================
 st.set_page_config(
-    page_title="台股量化波段交易終端 v6.8 Pro",
+    page_title="台股量化波段交易終端 v6.9 Pro",
     page_icon="📈",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -751,21 +751,42 @@ def clean_df(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def _parse_roc_date(roc_str: str):
+    """兼容民國年 (115/12/11、1151211) 與西元年 (2026/12/11、2026-12-11、20261211)"""
     try:
         s = str(roc_str).strip()
+        if not s:
+            return None
         if "/" in s:
             parts = s.split("/")
             if len(parts) != 3:
                 return None
-            y = int(parts[0]) + 1911
-            m = int(parts[1])
-            d = int(parts[2])
-            return pd.Timestamp(year=y, month=m, day=d)
+            y = int(parts[0])
+            if y < 1911:
+                y += 1911
+            return pd.Timestamp(
+                year=y, month=int(parts[1]), day=int(parts[2])
+            )
+        if "-" in s:
+            parts = s.split("-")
+            if len(parts) != 3:
+                return None
+            y = int(parts[0])
+            if y < 1911:
+                y += 1911
+            return pd.Timestamp(
+                year=y, month=int(parts[1]), day=int(parts[2])
+            )
         if len(s) == 7 and s.isdigit():
             y = int(s[:3]) + 1911
-            m = int(s[3:5])
-            d = int(s[5:7])
-            return pd.Timestamp(year=y, month=m, day=d)
+            return pd.Timestamp(
+                year=y, month=int(s[3:5]), day=int(s[5:7])
+            )
+        if len(s) == 8 and s.isdigit():
+            return pd.Timestamp(
+                year=int(s[:4]),
+                month=int(s[4:6]),
+                day=int(s[6:8]),
+            )
         return None
     except Exception:
         return None
@@ -1098,7 +1119,6 @@ def fetch_historical_base_data():
             for m in month_tags
         ]
 
-        # 每批 50 檔 + threads=3 + 0.6 秒間隔，兼顧速度與 Yahoo 頻率安全閾值
         batch_size = 50
         for idx_b in range(0, len(tickers), batch_size):
             chunk = tickers[idx_b : idx_b + batch_size]
@@ -1227,14 +1247,167 @@ def fetch_historical_base_data():
     return result_pkg
 
 
+def _fetch_twse_mi_index_fallback(target_set: set) -> dict:
+    """證交所官網主力每日收盤行情表單 (MI_INDEX ALLBUT0999) 備援"""
+    part = {}
+    headers = {
+        "User-Agent": "Mozilla/5.0",
+        "Referer": "https://www.twse.com.tw/",
+    }
+    url = (
+        "https://www.twse.com.tw/rwd/zh/afterTrading/"
+        "MI_INDEX?response=json&type=ALLBUT0999"
+    )
+    try:
+        resp = get_twse_session().get(
+            url, headers=headers, timeout=10
+        )
+        if resp.status_code != 200:
+            return part
+        payload = resp.json()
+        if payload.get("stat") != "OK":
+            return part
+        dt = _parse_roc_date(payload.get("date", ""))
+        if not dt:
+            return part
+        dt_str = dt.strftime("%Y-%m-%d")
+
+        for tbl in payload.get("tables", []):
+            fields = tbl.get("fields", [])
+            if (
+                "證券代號" not in fields
+                or "收盤價" not in fields
+            ):
+                continue
+            i_code = fields.index("證券代號")
+            i_name = (
+                fields.index("證券名稱")
+                if "證券名稱" in fields
+                else -1
+            )
+            i_vol = (
+                fields.index("成交股數")
+                if "成交股數" in fields
+                else -1
+            )
+            i_open = (
+                fields.index("開盤價")
+                if "開盤價" in fields
+                else -1
+            )
+            i_high = (
+                fields.index("最高價")
+                if "最高價" in fields
+                else -1
+            )
+            i_low = (
+                fields.index("最低價")
+                if "最低價" in fields
+                else -1
+            )
+            i_close = fields.index("收盤價")
+            i_sign = (
+                fields.index("漲跌(+/-)")
+                if "漲跌(+/-)" in fields
+                else -1
+            )
+            i_diff = (
+                fields.index("漲跌價差")
+                if "漲跌價差" in fields
+                else -1
+            )
+
+            for row in tbl.get("data", []):
+                if len(row) <= i_close:
+                    continue
+                code = str(row[i_code]).strip()
+                if code not in target_set:
+                    continue
+                c = _parse_num(row[i_close])
+                if not c or c <= 0:
+                    continue
+                o = (
+                    _parse_num(row[i_open])
+                    if i_open >= 0
+                    else None
+                ) or c
+                h = (
+                    _parse_num(row[i_high])
+                    if i_high >= 0
+                    else None
+                ) or c
+                l = (
+                    _parse_num(row[i_low])
+                    if i_low >= 0
+                    else None
+                ) or c
+                vol = (
+                    _parse_num(row[i_vol])
+                    if i_vol >= 0
+                    else None
+                ) or 0.0
+
+                prev_c = None
+                if i_diff >= 0:
+                    diff_abs = _parse_num(row[i_diff])
+                    raw_diff_str = str(row[i_diff]).strip()
+                    if raw_diff_str in (
+                        "0.00",
+                        "0",
+                        "0.0",
+                    ):
+                        prev_c = c
+                    elif diff_abs is not None:
+                        sign_txt = (
+                            re.sub(
+                                r"<[^>]+>",
+                                "",
+                                str(row[i_sign]),
+                            ).strip()
+                            if i_sign >= 0
+                            else ""
+                        )
+                        if "-" in sign_txt:
+                            prev_c = round(c + diff_abs, 4)
+                        elif "+" in sign_txt:
+                            prev_c = round(c - diff_abs, 4)
+
+                part[code] = {
+                    "name": (
+                        str(row[i_name]).strip()
+                        if i_name >= 0
+                        else ""
+                    ),
+                    "date": dt_str,
+                    "time": "13:30:00",
+                    "Open": o,
+                    "High": max(h, c, o),
+                    "Low": min(l, c, o),
+                    "Close": c,
+                    "Prev_Close": prev_c,
+                    "has_ref": (
+                        prev_c is not None and prev_c > 0
+                    ),
+                    "Volume": vol,
+                }
+            if part:
+                break
+    except Exception:
+        pass
+    return part
+
+
 @st.cache_data(ttl=1800, show_spinner=False)
-def fetch_official_eod_snapshot(
+def _fetch_official_eod_snapshot_long(
     target_codes_tuple: tuple,
 ) -> dict:
-    """證交所＋櫃買中心官方每日收盤行情全市場快照（含官方漲跌價差反推除息基準）"""
+    """證交所 OpenAPI ＋ 證交所 MI_INDEX 備援 ＋ 櫃買中心全市場收盤快照"""
     target_set = set(target_codes_tuple)
     eod_map = {}
-    headers = {"User-Agent": "Mozilla/5.0"}
+    headers = {
+        "User-Agent": "Mozilla/5.0",
+        "Referer": "https://www.twse.com.tw/",
+    }
 
     def _fetch_twse_eod():
         part = {}
@@ -1242,49 +1415,81 @@ def fetch_official_eod_snapshot(
             resp = get_twse_session().get(
                 "https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL",
                 headers=headers,
-                timeout=6,
+                timeout=10,
             )
-            if resp.status_code != 200:
-                return part
-            for row in resp.json():
-                code = str(row.get("Code", "")).strip()
-                if code not in target_set:
-                    continue
-                dt = _parse_roc_date(row.get("Date", ""))
-                c = _parse_num(row.get("ClosingPrice"))
-                o = _parse_num(row.get("OpeningPrice")) or c
-                h = _parse_num(row.get("HighestPrice")) or c
-                l = _parse_num(row.get("LowestPrice")) or c
-                vol = _parse_num(row.get("TradeVolume")) or 0.0
-                chg_val = _parse_signed_change(
-                    row.get("Change")
-                )
-                prev_c = (
-                    round(c - chg_val, 4)
-                    if (
-                        c is not None
-                        and chg_val is not None
-                        and (c - chg_val) > 0
+            if resp.status_code == 200:
+                for row in resp.json():
+                    code = str(row.get("Code", "")).strip()
+                    if code not in target_set:
+                        continue
+                    dt = _parse_roc_date(
+                        row.get("Date", "")
                     )
-                    else None
-                )
-                if dt and c and c > 0:
-                    part[code] = {
-                        "name": str(
-                            row.get("Name", "")
-                        ).strip(),
-                        "date": dt.strftime("%Y-%m-%d"),
-                        "time": "13:30:00",
-                        "Open": o,
-                        "High": max(h, c, o),
-                        "Low": min(l, c, o),
-                        "Close": c,
-                        "Prev_Close": prev_c,
-                        "has_ref": (prev_c is not None),
-                        "Volume": vol,
-                    }
+                    c = _parse_num(
+                        row.get("ClosingPrice")
+                    )
+                    o = (
+                        _parse_num(
+                            row.get("OpeningPrice")
+                        )
+                        or c
+                    )
+                    h = (
+                        _parse_num(
+                            row.get("HighestPrice")
+                        )
+                        or c
+                    )
+                    l = (
+                        _parse_num(row.get("LowestPrice"))
+                        or c
+                    )
+                    vol = (
+                        _parse_num(row.get("TradeVolume"))
+                        or 0.0
+                    )
+                    chg_val = _parse_signed_change(
+                        row.get("Change")
+                    )
+                    prev_c = (
+                        round(c - chg_val, 4)
+                        if (
+                            c is not None
+                            and chg_val is not None
+                            and (c - chg_val) > 0
+                        )
+                        else None
+                    )
+                    if dt and c and c > 0:
+                        part[code] = {
+                            "name": str(
+                                row.get("Name", "")
+                            ).strip(),
+                            "date": dt.strftime(
+                                "%Y-%m-%d"
+                            ),
+                            "time": "13:30:00",
+                            "Open": o,
+                            "High": max(h, c, o),
+                            "Low": min(l, c, o),
+                            "Close": c,
+                            "Prev_Close": prev_c,
+                            "has_ref": (
+                                prev_c is not None
+                            ),
+                            "Volume": vol,
+                        }
         except Exception:
             pass
+
+        # 若 OpenAPI 逾時或回傳不足，立即啟用證交所官網 MI_INDEX 備援
+        if len(part) < 50:
+            mi_part = _fetch_twse_mi_index_fallback(
+                target_set
+            )
+            for k_m, v_m in mi_part.items():
+                if k_m not in part:
+                    part[k_m] = v_m
         return part
 
     def _fetch_tpex_eod():
@@ -1293,7 +1498,7 @@ def fetch_official_eod_snapshot(
             resp = get_twse_session().get(
                 "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes",
                 headers=headers,
-                timeout=6,
+                timeout=10,
             )
             if resp.status_code != 200:
                 return part
@@ -1356,6 +1561,19 @@ def fetch_official_eod_snapshot(
             eod_map.update(f_otc.result())
 
     return eod_map
+
+
+@st.cache_data(ttl=25, show_spinner=False)
+def fetch_official_eod_snapshot(
+    target_codes_tuple: tuple,
+) -> dict:
+    """防不完整快取鎖死包裝器：完整快照快取 30 分鐘，不完整結果僅緩衝 25 秒即自動重試"""
+    res = _fetch_official_eod_snapshot_long(
+        target_codes_tuple
+    )
+    if len(res) < 150:
+        _fetch_official_eod_snapshot_long.clear()
+    return res
 
 
 def fetch_taifex_txf_front_month() -> dict:
@@ -1798,7 +2016,7 @@ def fetch_realtime_quotes_cached(
     fugle_key: str = "",
     prefer_fugle: bool = False,
 ):
-    """Fugle ＋ 證交所 MIS ＋ 官方日收盤 ＋ 期交所台指期四重備援引擎（含非交易時段智慧分流）"""
+    """Fugle ＋ 證交所 MIS ＋ 官方日收盤 ＋ 期交所台指期四重備援引擎"""
     target_codes = (
         {"0050"}
         | {strip_suffix(t) for t in STOCK_UNIVERSE}
@@ -1875,12 +2093,18 @@ def fetch_realtime_quotes_cached(
             ):
                 quote_source = "證交所／櫃買官方日收盤"
 
-        if "^TWII" not in live_map and is_off_hours:
-            mis_idx = fetch_twse_realtime_quotes_parallel(
-                (), index_only=True
+        # 若盤後官方收盤仍有缺漏標的（或缺少大盤 ^TWII），自動向證交所 MIS 補抓最後收盤快取
+        final_missing = target_codes - set(live_map.keys())
+        if is_off_hours and (
+            final_missing or "^TWII" not in live_map
+        ):
+            mis_backup = fetch_twse_realtime_quotes_parallel(
+                extra_codes_tuple,
+                index_only=(len(final_missing) == 0),
             )
-            if "^TWII" in mis_idx:
-                live_map["^TWII"] = mis_idx["^TWII"]
+            for k_m, v_m in mis_backup.items():
+                if k_m not in live_map:
+                    live_map[k_m] = v_m
 
         txf_info = fut_txf.result()
 
@@ -2082,7 +2306,7 @@ def scan_stage2_vectorized(
         if live_d < orig_d:
             continue
 
-        # 偵測歷史基期落後一個交易日（極少數發生），對該單一標的執行補洞同步
+        # 偵測歷史基期落後一個交易日，對該單一標的執行補洞同步
         if (
             prev_td64 is not None
             and orig_d < prev_td64 < live_d
@@ -2174,7 +2398,7 @@ def scan_stage2_vectorized(
 
         bar_dates[i] = live_d
 
-    # 依同日更新或跨日新增選擇對應窗口（零多餘計算）
+    # 依同日更新或跨日新增選擇對應窗口
     sum_c4 = np.where(
         is_new_day, vec["sum_c4_new"], vec["sum_c4_same"]
     )
@@ -2573,6 +2797,7 @@ if st.sidebar.button(
     clear_disk_hist_cache()
     fetch_historical_base_data.clear()
     fetch_realtime_quotes_cached.clear()
+    _fetch_official_eod_snapshot_long.clear()
     fetch_official_eod_snapshot.clear()
     st.rerun()
 
@@ -2759,7 +2984,7 @@ def render_live_monitoring_fragment(
         prefer_fugle=prefer_fugle_mode,
     )
 
-    # 1. 僅對大盤、0050 與實際庫存股合成完整歷史 DataFrame（極致精簡 CPU/RAM）
+    # 1. 僅對大盤、0050 與實際庫存股合成完整歷史 DataFrame
     taiex_base = taiex_hist.copy()
     live_taiex_dt = (
         pd.to_datetime(live_map["^TWII"]["date"])
@@ -2945,7 +3170,6 @@ def render_live_monitoring_fragment(
         )
     )
 
-    # 精簡儲存於 session_state（僅留 ETF 與已持倉個股）
     st.session_state["live_snapshot"] = {
         "etf_df": etf_df,
         "held_stock_dfs": held_stock_dfs,
@@ -3035,7 +3259,7 @@ def render_live_monitoring_fragment(
         st.markdown(
             f"""
             <div class="terminal-banner">
-                <div class="terminal-title">📈 台股雙段順勢波段量化終端 <span style="font-size:0.95rem; color:#38bdf8;">v6.8 Pro 極致效能版</span></div>
+                <div class="terminal-title">📈 台股雙段順勢波段量化終端 <span style="font-size:0.95rem; color:#38bdf8;">v6.9 Pro 極致效能版</span></div>
                 <div class="terminal-sub">
                     <span class="badge-pill {pill_cls}">{pill_txt}</span>
                     基準交易日：<b>{latest_dt}</b> ｜ 載入：<b>{len(stock_hist_dict)}/{TOTAL_UNIVERSE} 檔</b> ｜ 即時更新：<b>{fetch_time}</b>（基期 {hist_sync_time}）{auto_badge}{missing_txt}{ex_div_txt}
@@ -3056,6 +3280,7 @@ def render_live_monitoring_fragment(
             key="fast_refresh_btn",
         ):
             fetch_realtime_quotes_cached.clear()
+            _fetch_official_eod_snapshot_long.clear()
             fetch_official_eod_snapshot.clear()
             st.rerun()
 
@@ -3857,7 +4082,6 @@ with tab_hold:
                     )
                     entry_date_map[raw_code] = in_dt
 
-            # 若既有庫存執行加碼，自動重設「已減碼」為 False 以恢復初始防守紀律
             scaled_in_set = {
                 c_chk
                 for c_chk, q_chk in new_qty_map.items()
