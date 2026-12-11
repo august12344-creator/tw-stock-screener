@@ -20,7 +20,7 @@ urllib3.disable_warnings(
 # 1. 網頁基本設定與策略常數（國泰證券 2.8 折精準費率）
 # ==========================================================
 st.set_page_config(
-    page_title="台股量化波段交易終端 v6.1 Pro",
+    page_title="台股量化波段交易終端 v6.2 Pro",
     page_icon="📈",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -598,8 +598,17 @@ if "editor_version" not in st.session_state:
 
 
 # ==========================================================
-# 5. 快取分離雙引擎：歷史基期 (4hr) ＋ 並行即時報價 (5sec)
+# 5. 快取分離雙引擎：歷史基期 (4hr) ＋ Fugle／證交所並行即時盤 (5sec)
 # ==========================================================
+def get_fugle_api_key() -> str:
+    try:
+        if "FUGLE_API_KEY" in st.secrets:
+            return str(st.secrets["FUGLE_API_KEY"]).strip()
+    except Exception:
+        pass
+    return os.environ.get("FUGLE_API_KEY", "").strip()
+
+
 def clean_df(df: pd.DataFrame) -> pd.DataFrame:
     if df is None or df.empty:
         return pd.DataFrame()
@@ -863,11 +872,134 @@ def fetch_historical_base_data():
     )
 
 
-@st.cache_data(ttl=5, show_spinner=False)
-def fetch_realtime_quotes_cached(
+def fetch_fugle_realtime_quotes(
+    api_key: str, target_codes: set
+) -> dict:
+    """富果 Fugle MarketData v1.0 全市場快照（3 請求並行包辦 200 檔＋指數）"""
+    if not api_key:
+        return {}
+
+    headers = {
+        "X-API-KEY": api_key,
+        "Accept": "application/json",
+    }
+    endpoints = [
+        (
+            "https://api.fugle.tw/marketdata/v1.0/stock/"
+            "snapshot/quotes/TSE?type=ALLBUT0999"
+        ),
+        (
+            "https://api.fugle.tw/marketdata/v1.0/stock/"
+            "snapshot/quotes/OTC?type=ALLBUT0999"
+        ),
+        (
+            "https://api.fugle.tw/marketdata/v1.0/stock/"
+            "snapshot/quotes/TSE?type=INDEX"
+        ),
+    ]
+
+    tw_now = datetime.datetime.now(TW_TZ)
+    fallback_dt = tw_now.strftime("%Y-%m-%d")
+    fallback_tm = tw_now.strftime("%H:%M:%S")
+
+    def _query_fugle_endpoint(url: str) -> dict:
+        part = {}
+        try:
+            resp = requests.get(
+                url, headers=headers, timeout=5
+            )
+            if resp.status_code != 200:
+                return part
+            payload = resp.json()
+            dt_fmt = str(
+                payload.get("date") or fallback_dt
+            ).strip()
+
+            for item in payload.get("data", []):
+                sym = str(item.get("symbol", "")).strip()
+                if sym == "IX0001":
+                    k_code = "^TWII"
+                elif sym in target_codes:
+                    k_code = sym
+                else:
+                    continue
+
+                raw_c = item.get("closePrice")
+                if raw_c is None:
+                    raw_c = item.get("lastPrice")
+                if raw_c is None or float(raw_c) <= 0:
+                    continue
+
+                close_px = float(raw_c)
+                open_px = float(
+                    item.get("openPrice") or close_px
+                )
+                high_px = float(
+                    item.get("highPrice") or close_px
+                )
+                low_px = float(
+                    item.get("lowPrice") or close_px
+                )
+
+                raw_prev = (
+                    item.get("previousClose")
+                    or item.get("referencePrice")
+                )
+                if raw_prev is not None and float(raw_prev) > 0:
+                    prev_y = float(raw_prev)
+                else:
+                    chg = float(item.get("change") or 0.0)
+                    prev_y = round(close_px - chg, 4)
+
+                vol_raw = float(
+                    item.get("tradeVolume") or 0.0
+                )
+                vol_val = (
+                    vol_raw
+                    if sym == "IX0001"
+                    else vol_raw * 1000.0
+                )
+
+                tick_tm = fallback_tm
+                lu = item.get("lastUpdated")
+                if isinstance(lu, (int, float)) and lu > 1e12:
+                    tick_tm = datetime.datetime.fromtimestamp(
+                        lu / 1_000_000, tz=TW_TZ
+                    ).strftime("%H:%M:%S")
+
+                part[k_code] = {
+                    "name": str(
+                        item.get("name", "")
+                    ).strip(),
+                    "date": dt_fmt,
+                    "time": tick_tm,
+                    "Open": open_px,
+                    "High": max(high_px, close_px, open_px),
+                    "Low": min(low_px, close_px, open_px),
+                    "Close": close_px,
+                    "Prev_Close": prev_y,
+                    "Volume": vol_val,
+                }
+        except Exception:
+            pass
+        return part
+
+    live_map = {}
+    with concurrent.futures.ThreadPoolExecutor(
+        max_workers=3
+    ) as ex:
+        for partial in ex.map(
+            _query_fugle_endpoint, endpoints
+        ):
+            live_map.update(partial)
+
+    return live_map
+
+
+def fetch_twse_realtime_quotes_parallel(
     tickers_tuple: tuple, extra_codes_tuple: tuple = ()
-):
-    """證交所 MIS 即時盤價快取（5 秒更新，多執行緒並行請求）"""
+) -> dict:
+    """證交所／櫃買中心 MIS 並行批次即時盤價"""
     channels = ["tse_t00.tw", "tse_0050.tw"]
     known_codes = {"0050"}
     for t in tickers_tuple:
@@ -975,10 +1107,61 @@ def fetch_realtime_quotes_cached(
         ):
             live_map.update(partial_map)
 
+    return live_map
+
+
+@st.cache_data(ttl=5, show_spinner=False)
+def fetch_realtime_quotes_cached(
+    tickers_tuple: tuple,
+    extra_codes_tuple: tuple = (),
+    fugle_key: str = "",
+    prefer_fugle: bool = False,
+):
+    """Fugle ＋ 證交所 MIS 雙引擎即時盤價快取（5 秒更新）"""
+    target_codes = (
+        {"0050"}
+        | {strip_suffix(t) for t in tickers_tuple}
+        | {
+            strip_suffix(c)
+            for c in extra_codes_tuple
+            if c
+        }
+    )
+
+    live_map = {}
+    quote_source = "證交所盤後／歷史基期"
+
+    if prefer_fugle and fugle_key:
+        live_map = fetch_fugle_realtime_quotes(
+            fugle_key, target_codes
+        )
+        if live_map:
+            quote_source = "富果 Fugle 即時專線"
+
+    if not live_map:
+        live_map = fetch_twse_realtime_quotes_parallel(
+            tickers_tuple, extra_codes_tuple
+        )
+        if live_map:
+            quote_source = "證交所／櫃買即時"
+
+    if (
+        (len(live_map) < 20 or "^TWII" not in live_map)
+        and fugle_key
+        and not prefer_fugle
+    ):
+        fugle_map = fetch_fugle_realtime_quotes(
+            fugle_key, target_codes
+        )
+        if fugle_map:
+            live_map.update(fugle_map)
+            quote_source = "富果 Fugle 備援接手"
+
     tw_now_str = datetime.datetime.now(TW_TZ).strftime(
         "%Y-%m-%d %H:%M:%S"
     )
-    return live_map, tw_now_str
+    live_ok = len(live_map) > 0
+    return live_map, tw_now_str, quote_source, live_ok
 
 
 def add_indicators(df: pd.DataFrame) -> pd.DataFrame:
@@ -1135,11 +1318,27 @@ def build_merged_market_state(
 # ==========================================================
 inject_pro_css()
 
+fugle_api_key = get_fugle_api_key()
+
 st.sidebar.markdown("### ⚡ 即時行情引擎控制")
+prefer_fugle_mode = st.sidebar.toggle(
+    "🚀 優先使用富果 Fugle 即時專線",
+    value=bool(fugle_api_key),
+    disabled=(not bool(fugle_api_key)),
+    help=(
+        "開啟後直接透過富果 API 抓取 200 檔全市場快照；"
+        "若未設定 FUGLE_API_KEY 則自動使用證交所即時報價。"
+    ),
+)
+if not fugle_api_key:
+    st.sidebar.caption(
+        "💡 尚未偵測到 Secrets 中的 `FUGLE_API_KEY`，目前以證交所即時為主。"
+    )
+
 auto_refresh_10s = st.sidebar.toggle(
     "🔄 盤中自動刷新（每 10 秒）",
     value=False,
-    help="開啟後每 10 秒自動同步證交所最新撮合報價，無需手動點擊刷新。",
+    help="開啟後每 10 秒自動同步最新撮合報價，無需手動點擊刷新。",
 )
 if st.sidebar.button(
     "🗄️ 重載 200 檔歷史日線基期",
@@ -1169,7 +1368,6 @@ if base_cash_input != st.session_state["saved_base_cash"]:
         st.session_state["trade_history"],
     )
 
-# 載入歷史基期（首次冷啟動約 4~6 秒，之後 4 小時內 0.001 秒命中快取）
 with st.spinner(
     f"正在載入 {TOTAL_UNIVERSE} 檔歷史均線基期（首次載入約需數秒）..."
 ):
@@ -1199,15 +1397,21 @@ def render_live_terminal():
         if tr.get("代號"):
             extra_codes_set.add(strip_suffix(tr["代號"]))
 
-    live_map, fetch_time = fetch_realtime_quotes_cached(
+    (
+        live_map,
+        fetch_time,
+        quote_source,
+        live_active,
+    ) = fetch_realtime_quotes_cached(
         tuple(STOCK_UNIVERSE.keys()),
         tuple(sorted(extra_codes_set)),
+        fugle_key=fugle_api_key,
+        prefer_fugle=prefer_fugle_mode,
     )
     taiex, etf_df, stock_dict = build_merged_market_state(
         taiex_hist, etf_hist, stock_hist_dict, live_map
     )
 
-    live_active = len(live_map) > 0
     live_tick_time = live_map.get("^TWII", {}).get(
         "time", ""
     )
@@ -1450,10 +1654,13 @@ def render_live_terminal():
     idx = taiex.iloc[-1]
 
     pill_cls = "badge-live" if live_active else "badge-eod"
+    tick_suffix = (
+        f" ({live_tick_time})" if live_tick_time else ""
+    )
     pill_txt = (
-        f"🟢 證交所盤中即時 ({live_tick_time})"
+        f"🟢 {quote_source}{tick_suffix}"
         if live_active
-        else "🟡 證交所盤後／備援報價"
+        else f"🟡 {quote_source}"
     )
     auto_badge = (
         " ｜ 🔄 10秒自動輪詢中" if auto_refresh_10s else ""
@@ -1469,7 +1676,7 @@ def render_live_terminal():
         st.markdown(
             f"""
             <div class="terminal-banner">
-                <div class="terminal-title">📈 台股雙段順勢波段量化終端 <span style="font-size:0.95rem; color:#38bdf8;">v6.1 Pro 極速即時版</span></div>
+                <div class="terminal-title">📈 台股雙段順勢波段量化終端 <span style="font-size:0.95rem; color:#38bdf8;">v6.2 Pro Fugle 雙引擎版</span></div>
                 <div class="terminal-sub">
                     <span class="badge-pill {pill_cls}">{pill_txt}</span>
                     基準日：<b>{latest_dt}</b> ｜ 載入：<b>{len(stock_dict)}/{TOTAL_UNIVERSE} 檔</b> ｜ 即時更新：<b>{fetch_time}</b>（基期 {hist_sync_time}）{auto_badge}{missing_txt}
