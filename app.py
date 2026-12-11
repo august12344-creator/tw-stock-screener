@@ -20,7 +20,7 @@ urllib3.disable_warnings(
 # 1. 網頁基本設定與策略常數（國泰證券 2.8 折精準費率）
 # ==========================================================
 st.set_page_config(
-    page_title="台股量化波段交易終端 v6.2 Pro",
+    page_title="台股量化波段交易終端 v6.3 Pro",
     page_icon="📈",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -598,7 +598,7 @@ if "editor_version" not in st.session_state:
 
 
 # ==========================================================
-# 5. 快取分離雙引擎：歷史基期 (4hr) ＋ Fugle／證交所並行即時盤 (5sec)
+# 5. 快取分離雙引擎：歷史基期 (4hr) ＋ Fugle 股期／證交所 (5sec)
 # ==========================================================
 def get_fugle_api_key() -> str:
     try:
@@ -607,6 +607,15 @@ def get_fugle_api_key() -> str:
     except Exception:
         pass
     return os.environ.get("FUGLE_API_KEY", "").strip()
+
+
+def _safe_float(val, default: float = 0.0) -> float:
+    try:
+        if val is None:
+            return default
+        return float(val)
+    except Exception:
+        return default
 
 
 def clean_df(df: pd.DataFrame) -> pd.DataFrame:
@@ -927,32 +936,36 @@ def fetch_fugle_realtime_quotes(
                 raw_c = item.get("closePrice")
                 if raw_c is None:
                     raw_c = item.get("lastPrice")
-                if raw_c is None or float(raw_c) <= 0:
+                close_px = _safe_float(raw_c, 0.0)
+                if close_px <= 0:
                     continue
 
-                close_px = float(raw_c)
-                open_px = float(
-                    item.get("openPrice") or close_px
+                open_px = (
+                    _safe_float(item.get("openPrice"))
+                    or close_px
                 )
-                high_px = float(
-                    item.get("highPrice") or close_px
+                high_px = (
+                    _safe_float(item.get("highPrice"))
+                    or close_px
                 )
-                low_px = float(
-                    item.get("lowPrice") or close_px
+                low_px = (
+                    _safe_float(item.get("lowPrice"))
+                    or close_px
                 )
 
-                raw_prev = (
+                raw_prev = _safe_float(
                     item.get("previousClose")
-                    or item.get("referencePrice")
+                ) or _safe_float(
+                    item.get("referencePrice")
                 )
-                if raw_prev is not None and float(raw_prev) > 0:
-                    prev_y = float(raw_prev)
+                if raw_prev > 0:
+                    prev_y = raw_prev
                 else:
-                    chg = float(item.get("change") or 0.0)
+                    chg = _safe_float(item.get("change"))
                     prev_y = round(close_px - chg, 4)
 
-                vol_raw = float(
-                    item.get("tradeVolume") or 0.0
+                vol_raw = _safe_float(
+                    item.get("tradeVolume")
                 )
                 vol_val = (
                     vol_raw
@@ -994,6 +1007,124 @@ def fetch_fugle_realtime_quotes(
             live_map.update(partial)
 
     return live_map
+
+
+def fetch_fugle_txf_quote(api_key: str) -> dict:
+    """富果 Fugle MarketData v1.0 台指期近一（TXF1!）日／夜盤自動切換"""
+    if not api_key:
+        return {}
+
+    headers = {
+        "X-API-KEY": api_key,
+        "Accept": "application/json",
+    }
+    tw_now = datetime.datetime.now(TW_TZ)
+    hhmm = tw_now.hour * 100 + tw_now.minute
+    # 14:45 ~ 次日 05:15 查詢盤後夜盤，其餘時段查詢一般日盤
+    is_afterhours = (hhmm >= 1445) or (hhmm <= 515)
+
+    def _call_txf(afterhours_flag: bool):
+        url = (
+            "https://api.fugle.tw/marketdata/v1.0/"
+            "futopt/intraday/quote/TXF1!"
+        )
+        if afterhours_flag:
+            url += "?session=afterhours"
+        try:
+            resp = requests.get(
+                url, headers=headers, timeout=5
+            )
+            if resp.status_code == 403:
+                return "NO_PERM", {}
+            if resp.status_code != 200:
+                return "ERR", {}
+            return "OK", resp.json()
+        except Exception:
+            return "ERR", {}
+
+    status, data = _call_txf(is_afterhours)
+    if status == "NO_PERM":
+        return {"status": "NO_PERM"}
+
+    session_label = "夜盤" if is_afterhours else "日盤"
+    has_trade = (
+        _safe_float(data.get("lastPrice")) > 0
+        or _safe_float(data.get("closePrice")) > 0
+    )
+
+    # 若夜盤尚未開盤（如 14:45~15:00）尚無成交價，自動回退顯示最新日盤收盤
+    if is_afterhours and not has_trade:
+        st_reg, data_reg = _call_txf(False)
+        if st_reg == "OK" and (
+            _safe_float(data_reg.get("lastPrice")) > 0
+            or _safe_float(data_reg.get("closePrice")) > 0
+        ):
+            data = data_reg
+            session_label = "日盤(待夜盤)"
+
+    if not data:
+        return {}
+
+    last_px = _safe_float(data.get("lastPrice")) or _safe_float(
+        data.get("closePrice")
+    )
+    ref_px = _safe_float(
+        data.get("referencePrice")
+    ) or _safe_float(data.get("previousClose"))
+    is_preopen = False
+    if last_px <= 0 and ref_px > 0:
+        last_px = ref_px
+        is_preopen = True
+
+    if last_px <= 0:
+        return {}
+
+    prev_c = ref_px if ref_px > 0 else last_px
+    chg = _safe_float(
+        data.get("change"), round(last_px - prev_c, 2)
+    )
+    chg_pct = _safe_float(
+        data.get("changePercent"),
+        round((chg / prev_c * 100) if prev_c > 0 else 0.0, 2),
+    )
+    open_px = _safe_float(data.get("openPrice")) or last_px
+    high_px = _safe_float(data.get("highPrice")) or last_px
+    low_px = _safe_float(data.get("lowPrice")) or last_px
+
+    total_blk = data.get("total")
+    vol_val = 0
+    if isinstance(total_blk, dict):
+        vol_val = int(
+            _safe_float(total_blk.get("tradeVolume"))
+        )
+    if vol_val <= 0:
+        vol_val = int(_safe_float(data.get("tradeVolume")))
+
+    tick_tm = tw_now.strftime("%H:%M:%S")
+    lu = data.get("lastUpdated")
+    if isinstance(lu, (int, float)) and lu > 1e12:
+        tick_tm = datetime.datetime.fromtimestamp(
+            lu / 1_000_000, tz=TW_TZ
+        ).strftime("%H:%M:%S")
+
+    return {
+        "status": "OK",
+        "session": session_label,
+        "is_preopen": is_preopen,
+        "symbol": str(
+            data.get("symbol") or "TXF1!"
+        ).strip(),
+        "date": str(data.get("date") or "").strip(),
+        "time": tick_tm,
+        "open": open_px,
+        "high": max(high_px, last_px, open_px),
+        "low": min(low_px, last_px, open_px),
+        "close": last_px,
+        "prev_close": prev_c,
+        "change": chg,
+        "change_pct": chg_pct,
+        "volume": vol_val,
+    }
 
 
 def fetch_twse_realtime_quotes_parallel(
@@ -1117,7 +1248,7 @@ def fetch_realtime_quotes_cached(
     fugle_key: str = "",
     prefer_fugle: bool = False,
 ):
-    """Fugle ＋ 證交所 MIS 雙引擎即時盤價快取（5 秒更新）"""
+    """Fugle 股期雙引擎 ＋ 證交所 MIS 即時盤價快取（5 秒更新）"""
     target_codes = (
         {"0050"}
         | {strip_suffix(t) for t in tickers_tuple}
@@ -1129,39 +1260,58 @@ def fetch_realtime_quotes_cached(
     )
 
     live_map = {}
+    txf_info = {}
     quote_source = "證交所盤後／歷史基期"
 
-    if prefer_fugle and fugle_key:
-        live_map = fetch_fugle_realtime_quotes(
-            fugle_key, target_codes
+    with concurrent.futures.ThreadPoolExecutor(
+        max_workers=2
+    ) as ex:
+        fut_txf = (
+            ex.submit(fetch_fugle_txf_quote, fugle_key)
+            if fugle_key
+            else None
         )
-        if live_map:
-            quote_source = "富果 Fugle 即時專線"
 
-    if not live_map:
-        live_map = fetch_twse_realtime_quotes_parallel(
-            tickers_tuple, extra_codes_tuple
-        )
-        if live_map:
-            quote_source = "證交所／櫃買即時"
+        if prefer_fugle and fugle_key:
+            live_map = fetch_fugle_realtime_quotes(
+                fugle_key, target_codes
+            )
+            if live_map:
+                quote_source = "富果 Fugle 即時專線"
 
-    if (
-        (len(live_map) < 20 or "^TWII" not in live_map)
-        and fugle_key
-        and not prefer_fugle
-    ):
-        fugle_map = fetch_fugle_realtime_quotes(
-            fugle_key, target_codes
-        )
-        if fugle_map:
-            live_map.update(fugle_map)
-            quote_source = "富果 Fugle 備援接手"
+        if not live_map:
+            live_map = fetch_twse_realtime_quotes_parallel(
+                tickers_tuple, extra_codes_tuple
+            )
+            if live_map:
+                quote_source = "證交所／櫃買即時"
+
+        if (
+            (len(live_map) < 20 or "^TWII" not in live_map)
+            and fugle_key
+            and not prefer_fugle
+        ):
+            fugle_map = fetch_fugle_realtime_quotes(
+                fugle_key, target_codes
+            )
+            if fugle_map:
+                live_map.update(fugle_map)
+                quote_source = "富果 Fugle 備援接手"
+
+        if fut_txf is not None:
+            txf_info = fut_txf.result()
 
     tw_now_str = datetime.datetime.now(TW_TZ).strftime(
         "%Y-%m-%d %H:%M:%S"
     )
     live_ok = len(live_map) > 0
-    return live_map, tw_now_str, quote_source, live_ok
+    return (
+        live_map,
+        txf_info,
+        tw_now_str,
+        quote_source,
+        live_ok,
+    )
 
 
 def add_indicators(df: pd.DataFrame) -> pd.DataFrame:
@@ -1326,7 +1476,7 @@ prefer_fugle_mode = st.sidebar.toggle(
     value=bool(fugle_api_key),
     disabled=(not bool(fugle_api_key)),
     help=(
-        "開啟後直接透過富果 API 抓取 200 檔全市場快照；"
+        "開啟後直接透過富果 API 抓取 200 檔全市場快照與台指期近一；"
         "若未設定 FUGLE_API_KEY 則自動使用證交所即時報價。"
     ),
 )
@@ -1399,6 +1549,7 @@ def render_live_terminal():
 
     (
         live_map,
+        txf_info,
         fetch_time,
         quote_source,
         live_active,
@@ -1648,7 +1799,7 @@ def render_live_terminal():
                         st.error(f"備份檔格式錯誤：{err}")
 
     # ======================================================
-    # 8. 頂部專業終端橫幅與大盤多空戰情儀表
+    # 8. 頂部專業終端橫幅、大盤均線與台指期近一前瞻儀表
     # ======================================================
     latest_dt = taiex.index[-1].strftime("%Y-%m-%d")
     idx = taiex.iloc[-1]
@@ -1662,6 +1813,11 @@ def render_live_terminal():
         if live_active
         else f"🟡 {quote_source}"
     )
+    txf_tag = ""
+    if txf_info.get("status") == "OK":
+        txf_tag = (
+            f" ｜ 📡 台指期({txf_info['session']} {txf_info['symbol']})已連線"
+        )
     auto_badge = (
         " ｜ 🔄 10秒自動輪詢中" if auto_refresh_10s else ""
     )
@@ -1676,10 +1832,10 @@ def render_live_terminal():
         st.markdown(
             f"""
             <div class="terminal-banner">
-                <div class="terminal-title">📈 台股雙段順勢波段量化終端 <span style="font-size:0.95rem; color:#38bdf8;">v6.2 Pro Fugle 雙引擎版</span></div>
+                <div class="terminal-title">📈 台股雙段順勢波段量化終端 <span style="font-size:0.95rem; color:#38bdf8;">v6.3 Pro Fugle 股期雙引擎版</span></div>
                 <div class="terminal-sub">
                     <span class="badge-pill {pill_cls}">{pill_txt}</span>
-                    基準日：<b>{latest_dt}</b> ｜ 載入：<b>{len(stock_dict)}/{TOTAL_UNIVERSE} 檔</b> ｜ 即時更新：<b>{fetch_time}</b>（基期 {hist_sync_time}）{auto_badge}{missing_txt}
+                    基準日：<b>{latest_dt}</b> ｜ 載入：<b>{len(stock_dict)}/{TOTAL_UNIVERSE} 檔</b> ｜ 即時更新：<b>{fetch_time}</b>（基期 {hist_sync_time}）{txf_tag}{auto_badge}{missing_txt}
                 </div>
             </div>
             """,
@@ -1723,6 +1879,52 @@ def render_live_terminal():
     col3.metric("10MA (雙週線)", f"{idx['MA10']:,.2f}")
     col4.metric("20MA (月線)", f"{idx['MA20']:,.2f}")
     col5.metric("60MA (季線)", f"{idx['MA60']:,.2f}")
+
+    # 台指期近月（TXF1!）日／夜盤前瞻風向列
+    if txf_info.get("status") == "OK":
+        txf_c = float(txf_info["close"])
+        txf_chg = float(txf_info["change"])
+        txf_pct = float(txf_info["change_pct"])
+        basis_spread = txf_c - float(idx["Close"])
+        basis_label = (
+            "正價差 (期貨領漲)"
+            if basis_spread >= 0
+            else "逆價差 (期貨偏弱)"
+        )
+        sess_icon = (
+            "🌙" if "夜盤" in txf_info["session"] else "☀️"
+        )
+        pre_txt = (
+            " [盤前參考]" if txf_info.get("is_preopen") else ""
+        )
+        diff_5ma = txf_c - float(idx["MA5"])
+        diff_20ma = txf_c - float(idx["MA20"])
+
+        f_c1, f_c2, f_c3, f_c4 = st.columns(4)
+        f_c1.metric(
+            f"{sess_icon} 台指期近一 ({txf_info['symbol']}·{txf_info['session']}){pre_txt}",
+            f"{txf_c:,.0f}",
+            f"{txf_chg:+.0f} ({txf_pct:+.2f}%)",
+        )
+        f_c2.metric(
+            "期現貨正逆價差",
+            f"{basis_spread:+.1f} 點",
+            basis_label,
+        )
+        f_c3.metric(
+            f"期指高低區間 ({txf_info['time']})",
+            f"{txf_info['low']:,.0f} ~ {txf_info['high']:,.0f}",
+            f"開盤 {txf_info['open']:,.0f} ｜ 量 {txf_info['volume']:,} 口",
+        )
+        f_c4.metric(
+            "期指相對大盤均線領先距",
+            f"距 5MA {diff_5ma:+.0f} 點",
+            f"距 20MA {diff_20ma:+.0f} 點",
+        )
+    elif txf_info.get("status") == "NO_PERM":
+        st.caption(
+            "ℹ️ 目前的 Fugle API Key 尚未開通「期權行情（FutOpt）」權限，僅顯示台股現貨報價。"
+        )
 
     if bull_switch:
         st.markdown(
