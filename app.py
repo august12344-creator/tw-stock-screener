@@ -643,7 +643,6 @@ def fetch_twse_realtime_quotes(
         elif t.endswith(".TWO"):
             channels.append(f"otc_{c}.two")
 
-    # 針對非 200 檔觀察池之庫存/交易個股，同時查詢上市與上櫃以自動取得中文股名與即時價
     if extra_codes:
         for raw_c in extra_codes:
             c = strip_suffix(raw_c)
@@ -955,7 +954,7 @@ def fetch_all_market_data(extra_codes_tuple: tuple = ()):
 # ==========================================================
 # 5. 主標題與行情載入
 # ==========================================================
-st.title("📈 台股雙段順勢波段策略篩選器（v5.5 損益帳本版）")
+st.title("📈 台股雙段順勢波段策略篩選器（v5.6 統一介面版）")
 
 col_b1, col_b2 = st.columns([4, 1])
 with col_b1:
@@ -1214,7 +1213,7 @@ if uploaded_backup is not None:
             st.sidebar.error(f"備份檔格式錯誤：{err}")
 
 # ==========================================================
-# 7. 主畫面：報價來源狀態、大盤燈號與雙階段篩選結果
+# 7. 主畫面：報價來源狀態、大盤燈號與統一大小之 Stage 1-4 抬頭
 # ==========================================================
 latest_dt = taiex.index[-1].strftime("%Y-%m-%d")
 idx = taiex.iloc[-1]
@@ -1272,10 +1271,15 @@ else:
         5MA 未大於 10MA ➔ 全面禁止新開個股倉位！"""
     )
 
-# --- Stage 1 檢核面板 ---
-# --- Stage 1 檢核面板（修正破底基準與連日不破低計算） ---
+# ==========================================================
+# 第一階段（Stage 1）
+# ==========================================================
+st.markdown("---")
+st.subheader(
+    "🛡️ 第一階段（Stage 1）：空頭破底翻 0050 代打檢核"
+)
 with st.expander(
-    "🛡️ 第一階段（Stage 1）：空頭破底翻 0050 代打檢核",
+    "展開／收合 Stage 1 詳細檢核面板",
     expanded=(not bull_switch and is_empty_account),
 ):
     if not etf_df.empty:
@@ -1288,7 +1292,6 @@ with st.expander(
         wave_low_dt = recent_taiex.index[min_pos]
         wave_low_etf = float(etf_df.tail(15)["Low"].min())
 
-        # 鎖定「創下本波最低點之前」的 20 日低點（避免被破底當天的新低覆蓋）
         prior_hist = taiex.loc[:wave_low_dt].iloc[:-1]
         if len(prior_hist) >= 5:
             pre_break_20d_low = float(
@@ -1301,20 +1304,17 @@ with st.expander(
             pre_break_20d_low = float(idx["Prev_Low_20d"])
             pre_break_10d_low = pre_break_20d_low
 
-        # 計算自波段最低點（wave_low_dt）之後，已連續幾個交易日未再破底
         bars_after_low = taiex.loc[wave_low_dt:].iloc[1:]
         no_new_low = len(bars_after_low)
 
         did_break_20d = wave_low_idx < pre_break_20d_low
 
-        # 訊號 A：近期剛破 20 日低點（3 日內），且今日收紅 K 站回破底前低點之上
         sig_a = (
             did_break_20d
             and (no_new_low <= 3)
             and (idx["Close"] > idx["Open"])
             and (idx["Close"] > pre_break_20d_low)
         )
-        # 訊號 B：已破 20 日低點，連續 2 個交易日未再破本波低點，且收盤站上 5MA
         sig_b = (
             did_break_20d
             and (no_new_low >= 2)
@@ -1399,7 +1399,10 @@ with st.expander(
                 訊號 B（連2日不破低站上5MA）=`{sig_b}`。"""
             )
 
-# --- Stage 2 200檔候選股掃描 ---
+# ==========================================================
+# 第二階段（Stage 2）
+# ==========================================================
+st.markdown("---")
 st.subheader(
     f"🎯 第二階段（Stage 2）：{TOTAL_UNIVERSE} 檔主流標的五道濾網掃描"
 )
@@ -1557,11 +1560,14 @@ if watch_rows:
         )
 
 # ==========================================================
-# 8. 第三階段（Stage 3）：既有庫存出場檢核＋精準稅費＋平倉入帳
+# 第三階段（Stage 3）
 # ==========================================================
 st.markdown("---")
+st.subheader(
+    "⚖️ 第三階段（Stage 3）：既有庫存出場檢核與平倉操作"
+)
 with st.expander(
-    "⚖️ 第三階段（Stage 3）：既有庫存出場檢核與平倉操作",
+    "展開／收合 Stage 3 庫存編輯與平倉面板",
     expanded=True,
 ):
     st.caption(
@@ -2070,10 +2076,12 @@ with st.expander(
             st.rerun()
 
 # ==========================================================
-# 9. 第四階段（Stage 4）：帳戶損益總表與買進賣出交易帳本
+# 第四階段（Stage 4）
 # ==========================================================
 st.markdown("---")
-st.subheader("📊 第四階段（Stage 4）：帳戶損益總表與買賣交易帳本")
+st.subheader(
+    "📊 第四階段（Stage 4）：帳戶損益總表與買賣交易帳本"
+)
 
 hist_list = st.session_state["trade_history"]
 sell_records = [
