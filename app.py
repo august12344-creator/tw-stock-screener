@@ -13,7 +13,7 @@ import pandas as pd
 import yfinance as yf
 import streamlit as st
 
-# 僅針對證交所/期交所專用 Session 關閉憑證警告，保留 Fugle API 標準憑證驗證
+# 僅針對證交所/期交所/櫃買中心專用 Session 關閉憑證警告，保留 Fugle API 標準憑證驗證
 TWSE_SESSION = requests.Session()
 TWSE_SESSION.verify = False
 
@@ -21,7 +21,7 @@ TWSE_SESSION.verify = False
 # 1. 網頁基本設定與策略常數（國泰證券 2.8 折精準費率）
 # ==========================================================
 st.set_page_config(
-    page_title="台股量化波段交易終端 v6.4 Pro",
+    page_title="台股量化波段交易終端 v6.5 Pro",
     page_icon="📈",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -526,7 +526,7 @@ def calc_exact_breakeven(
 
 
 # ==========================================================
-# 4. 本地持久化存檔（含鎖定進場日、初始停損價、已減碼狀態與帳本）
+# 4. 本地持久化存檔（固定原始本金與交易帳本完全分離）
 # ==========================================================
 def normalize_holding_record(raw_item: dict) -> dict:
     code = strip_suffix(raw_item.get("代號", ""))
@@ -621,10 +621,24 @@ if "trade_history" not in st.session_state:
     st.session_state["trade_history"] = []
 if "editor_version" not in st.session_state:
     st.session_state["editor_version"] = 0
+if "base_cash_widget" not in st.session_state:
+    st.session_state["base_cash_widget"] = int(
+        st.session_state["saved_base_cash"]
+    )
+
+
+def _sync_base_cash_from_widget():
+    val = int(st.session_state["base_cash_widget"])
+    st.session_state["saved_base_cash"] = val
+    persist_state(
+        val,
+        st.session_state["saved_holdings"],
+        st.session_state["trade_history"],
+    )
 
 
 # ==========================================================
-# 5. 快取分離雙引擎：歷史基期 (4hr) ＋ Fugle／證交所／期交所並行即時盤 (5sec)
+# 5. 快取分離雙引擎：歷史基期 (4hr) ＋ 即時盤與官方日收盤補齊 (5sec)
 # ==========================================================
 def get_fugle_api_key() -> str:
     try:
@@ -651,13 +665,21 @@ def clean_df(df: pd.DataFrame) -> pd.DataFrame:
 
 def _parse_roc_date(roc_str: str):
     try:
-        parts = str(roc_str).strip().split("/")
-        if len(parts) != 3:
-            return None
-        y = int(parts[0]) + 1911
-        m = int(parts[1])
-        d = int(parts[2])
-        return pd.Timestamp(year=y, month=m, day=d)
+        s = str(roc_str).strip()
+        if "/" in s:
+            parts = s.split("/")
+            if len(parts) != 3:
+                return None
+            y = int(parts[0]) + 1911
+            m = int(parts[1])
+            d = int(parts[2])
+            return pd.Timestamp(year=y, month=m, day=d)
+        if len(s) == 7 and s.isdigit():
+            y = int(s[:3]) + 1911
+            m = int(s[3:5])
+            d = int(s[5:7])
+            return pd.Timestamp(year=y, month=m, day=d)
+        return None
     except Exception:
         return None
 
@@ -665,7 +687,7 @@ def _parse_roc_date(roc_str: str):
 def _parse_num(val):
     try:
         s = str(val).replace(",", "").strip()
-        if not s or s in ("--", "-", "X"):
+        if not s or s in ("--", "---", "-", "X", "N/A"):
             return None
         v = float(s)
         return v if v > 0 else None
@@ -908,6 +930,106 @@ def fetch_historical_base_data():
     )
 
 
+@st.cache_data(ttl=1800, show_spinner=False)
+def fetch_official_eod_snapshot(target_codes_tuple: tuple) -> dict:
+    """證交所＋櫃買中心官方每日收盤行情全市場快照（補齊盤後/非交易時段 MIS 缺漏）"""
+    target_set = set(target_codes_tuple)
+    eod_map = {}
+    headers = {"User-Agent": "Mozilla/5.0"}
+
+    def _fetch_twse_eod():
+        part = {}
+        try:
+            resp = TWSE_SESSION.get(
+                "https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL",
+                headers=headers,
+                timeout=6,
+            )
+            if resp.status_code != 200:
+                return part
+            for row in resp.json():
+                code = str(row.get("Code", "")).strip()
+                if code not in target_set:
+                    continue
+                dt = _parse_roc_date(row.get("Date", ""))
+                c = _parse_num(row.get("ClosingPrice"))
+                o = _parse_num(row.get("OpeningPrice")) or c
+                h = _parse_num(row.get("HighestPrice")) or c
+                l = _parse_num(row.get("LowestPrice")) or c
+                vol = _parse_num(row.get("TradeVolume")) or 0.0
+                if dt and c and c > 0:
+                    part[code] = {
+                        "name": str(row.get("Name", "")).strip(),
+                        "date": dt.strftime("%Y-%m-%d"),
+                        "time": "13:30:00",
+                        "Open": o,
+                        "High": max(h, c, o),
+                        "Low": min(l, c, o),
+                        "Close": c,
+                        "Prev_Close": None,
+                        "has_ref": False,
+                        "Volume": vol,
+                    }
+        except Exception:
+            pass
+        return part
+
+    def _fetch_tpex_eod():
+        part = {}
+        try:
+            resp = TWSE_SESSION.get(
+                "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes",
+                headers=headers,
+                timeout=6,
+            )
+            if resp.status_code != 200:
+                return part
+            for row in resp.json():
+                code = str(
+                    row.get("SecuritiesCompanyCode", "")
+                ).strip()
+                if code not in target_set:
+                    continue
+                dt = _parse_roc_date(row.get("Date", ""))
+                c = _parse_num(row.get("Close"))
+                o = _parse_num(row.get("Open")) or c
+                h = _parse_num(row.get("High")) or c
+                l = _parse_num(row.get("Low")) or c
+                vol = _parse_num(row.get("TradingShares")) or 0.0
+                if dt and c and c > 0:
+                    part[code] = {
+                        "name": str(
+                            row.get("CompanyName", "")
+                        ).strip(),
+                        "date": dt.strftime("%Y-%m-%d"),
+                        "time": "13:30:00",
+                        "Open": o,
+                        "High": max(h, c, o),
+                        "Low": min(l, c, o),
+                        "Close": c,
+                        "Prev_Close": None,
+                        "has_ref": False,
+                        "Volume": vol,
+                    }
+        except Exception:
+            pass
+        return part
+
+    with warnings.catch_warnings():
+        warnings.simplefilter(
+            "ignore", urllib3.exceptions.InsecureRequestWarning
+        )
+        with concurrent.futures.ThreadPoolExecutor(
+            max_workers=2
+        ) as ex:
+            f_tse = ex.submit(_fetch_twse_eod)
+            f_otc = ex.submit(_fetch_tpex_eod)
+            eod_map.update(f_tse.result())
+            eod_map.update(f_otc.result())
+
+    return eod_map
+
+
 def fetch_taifex_txf_front_month() -> dict:
     """抓取期交所台指期近月即時報價（自動依台灣時間切換日盤／夜盤）"""
     tw_now = datetime.datetime.now(TW_TZ)
@@ -1133,7 +1255,6 @@ def fetch_fugle_realtime_quotes(
                     )
                     has_ref = True
                 else:
-                    # 盤前試撮無正式成交價時不以試撮價充當昨收，交由歷史日線對齊
                     prev_y = None
                     has_ref = False
 
@@ -1149,9 +1270,11 @@ def fetch_fugle_realtime_quotes(
                 tick_tm = fallback_tm
                 lu = item.get("lastUpdated")
                 if isinstance(lu, (int, float)) and lu > 1e12:
-                    tick_tm = datetime.datetime.fromtimestamp(
+                    lu_dt = datetime.datetime.fromtimestamp(
                         lu / 1_000_000, tz=TW_TZ
-                    ).strftime("%H:%M:%S")
+                    )
+                    tick_tm = lu_dt.strftime("%H:%M:%S")
+                    dt_fmt = lu_dt.strftime("%Y-%m-%d")
 
                 part[k_code] = {
                     "name": str(
@@ -1186,7 +1309,7 @@ def fetch_fugle_realtime_quotes(
 def fetch_twse_realtime_quotes_parallel(
     tickers_tuple: tuple, extra_codes_tuple: tuple = ()
 ) -> dict:
-    """證交所／櫃買中心 MIS 並行批次即時盤價"""
+    """證交所／櫃買中心 MIS 並行批次即時盤價（過濾無成交之盤後空殼資料）"""
     channels = ["tse_t00.tw", "tse_0050.tw"]
     known_codes = {"0050"}
     for t in tickers_tuple:
@@ -1249,16 +1372,18 @@ def fetch_twse_realtime_quotes_parallel(
                         continue
 
                     last_px = _p_px(msg.get("z"))
-                    if last_px is None:
+                    open_px = _p_px(msg.get("o"))
+                    if last_px is None and open_px is not None:
                         bids = str(
                             msg.get("b", "")
                         ).split("_")
                         if bids:
                             last_px = _p_px(bids[0])
+                    # 若無有效成交價且無開盤價（盤後清空快取），跳過避免製造假十字線
                     if last_px is None:
-                        last_px = _p_px(msg.get("y"))
+                        continue
 
-                    open_px = _p_px(msg.get("o")) or last_px
+                    open_px = open_px or last_px
                     high_px = _p_px(msg.get("h")) or last_px
                     low_px = _p_px(msg.get("l")) or last_px
                     raw_y = _p_px(msg.get("y"))
@@ -1269,35 +1394,34 @@ def fetch_twse_realtime_quotes_parallel(
                     except Exception:
                         vol_lots = 0.0
 
-                    if last_px and last_px > 0:
-                        dt_fmt = (
-                            f"{d_str[:4]}-{d_str[4:6]}-{d_str[6:8]}"
-                        )
-                        k_code = (
-                            "^TWII"
+                    dt_fmt = (
+                        f"{d_str[:4]}-{d_str[4:6]}-{d_str[6:8]}"
+                    )
+                    k_code = (
+                        "^TWII"
+                        if code == "t00"
+                        else code
+                    )
+                    res[k_code] = {
+                        "name": stock_name,
+                        "date": dt_fmt,
+                        "time": str(msg.get("t", "")),
+                        "Open": open_px,
+                        "High": max(
+                            high_px, last_px, open_px
+                        ),
+                        "Low": min(
+                            low_px, last_px, open_px
+                        ),
+                        "Close": last_px,
+                        "Prev_Close": prev_y,
+                        "has_ref": (raw_y is not None),
+                        "Volume": (
+                            vol_lots
                             if code == "t00"
-                            else code
-                        )
-                        res[k_code] = {
-                            "name": stock_name,
-                            "date": dt_fmt,
-                            "time": str(msg.get("t", "")),
-                            "Open": open_px,
-                            "High": max(
-                                high_px, last_px, open_px
-                            ),
-                            "Low": min(
-                                low_px, last_px, open_px
-                            ),
-                            "Close": last_px,
-                            "Prev_Close": prev_y,
-                            "has_ref": (raw_y is not None),
-                            "Volume": (
-                                vol_lots
-                                if code == "t00"
-                                else vol_lots * 1000.0
-                            ),
-                        }
+                            else vol_lots * 1000.0
+                        ),
+                    }
             except Exception:
                 pass
         return res
@@ -1321,7 +1445,7 @@ def fetch_realtime_quotes_cached(
     fugle_key: str = "",
     prefer_fugle: bool = False,
 ):
-    """Fugle ＋ 證交所 MIS ＋ 期交所台指期三引擎即時盤價快取（5 秒更新）"""
+    """Fugle ＋ 證交所 MIS ＋ 官方日收盤 ＋ 期交所台指期四重備援引擎"""
     target_codes = (
         {"0050"}
         | {strip_suffix(t) for t in tickers_tuple}
@@ -1340,7 +1464,7 @@ def fetch_realtime_quotes_cached(
         )
 
         live_map = {}
-        quote_source = "證交所盤後／歷史基期"
+        quote_source = "證交所盤後／官方日收盤"
 
         if prefer_fugle and fugle_key:
             live_map = fetch_fugle_realtime_quotes(
@@ -1356,17 +1480,35 @@ def fetch_realtime_quotes_cached(
             if live_map:
                 quote_source = "證交所／櫃買即時"
 
+        # 只要觀察池有任何缺漏且有 Fugle Key 即自動補抓（不再受限於 < 20 檔）
+        missing_after_mis = target_codes - set(live_map.keys())
         if (
-            (len(live_map) < 20 or "^TWII" not in live_map)
+            (missing_after_mis or "^TWII" not in live_map)
             and fugle_key
             and not prefer_fugle
         ):
             fugle_map = fetch_fugle_realtime_quotes(
                 fugle_key, target_codes
             )
+            for k_f, v_f in fugle_map.items():
+                if k_f not in live_map:
+                    live_map[k_f] = v_f
             if fugle_map:
-                live_map.update(fugle_map)
-                quote_source = "富果 Fugle 備援接手"
+                quote_source = "證交所＋富果備援補齊"
+
+        # 若仍有缺漏（例如盤後/夜間 MIS 清空），自動由證交所/櫃買官方每日收盤補齊
+        still_missing = target_codes - set(live_map.keys())
+        if still_missing:
+            eod_map = fetch_official_eod_snapshot(
+                tuple(sorted(target_codes))
+            )
+            filled_cnt = 0
+            for k_e, v_e in eod_map.items():
+                if k_e not in live_map:
+                    live_map[k_e] = v_e
+                    filled_cnt += 1
+            if filled_cnt > 0 and quote_source == "證交所盤後／官方日收盤":
+                quote_source = "證交所／櫃買官方日收盤"
 
         txf_info = fut_txf.result()
 
@@ -1414,7 +1556,7 @@ def merge_live_bar(
     live_info: dict,
     prev_trade_date: pd.Timestamp = None,
 ) -> tuple:
-    """合成即時 K 棒，並對齊昨收基準及自動校正除權息缺口"""
+    """合成即時/最新收盤 K 棒，並對齊昨收基準及自動校正除權息缺口"""
     if df.empty or not live_info:
         return df, 0.0
     df = df.copy()
@@ -1426,7 +1568,6 @@ def merge_live_bar(
     if live_ts < last_ts:
         return df, 0.0
 
-    # 取得歷史日線中嚴格早於 live_ts 的最後收盤價作為昨收基准
     prior_bars = df[df.index < live_ts]
     hist_prev_close = (
         float(prior_bars.iloc[-1]["Close"])
@@ -1446,7 +1587,6 @@ def merge_live_bar(
         and hist_prev_close > 0
     ):
         raw_gap = hist_prev_close - float(api_prev)
-        # 若昨收與今日平盤參考價落差介於 0.05 元至 15% 之間，判定為除息缺口並平移歷史基期
         if (
             raw_gap >= 0.05
             and (raw_gap / hist_prev_close) < 0.15
@@ -1527,7 +1667,7 @@ def build_merged_market_state(
     stock_hist_dict: dict,
     live_map: dict,
 ):
-    """將快取的歷史日線與最新 5 秒即時報價於記憶體秒速合成指標"""
+    """將快取的歷史日線與最新即時/收盤報價合成指標"""
     taiex_base = taiex_hist.copy()
     live_taiex_dt = (
         pd.to_datetime(live_map["^TWII"]["date"])
@@ -1670,12 +1810,12 @@ prefer_fugle_mode = st.sidebar.toggle(
     disabled=(not bool(fugle_api_key)),
     help=(
         "開啟後直接透過富果 API 抓取 200 檔全市場快照；"
-        "若未設定 FUGLE_API_KEY 則自動使用證交所即時報價。"
+        "若未設定 FUGLE_API_KEY 則自動使用證交所即時／官方收盤報價。"
     ),
 )
 if not fugle_api_key:
     st.sidebar.caption(
-        "💡 尚未偵測到 Secrets 中的 `FUGLE_API_KEY`，目前以證交所即時為主。"
+        "💡 尚未偵測到 Secrets 中的 `FUGLE_API_KEY`，目前以證交所即時與官方收盤為主。"
     )
 
 auto_refresh_10s = st.sidebar.toggle(
@@ -1686,30 +1826,23 @@ auto_refresh_10s = st.sidebar.toggle(
 if st.sidebar.button(
     "🗄️ 重載 200 檔歷史日線基期",
     use_container_width=True,
-    help="僅在跨日開盤或需要重新下載歷史 K 線時點擊；一般盤中請用右上角 5 秒即時刷新。",
+    help="僅在跨日開盤或需要重新下載歷史 K 線時點擊。",
 ):
     fetch_historical_base_data.clear()
     fetch_realtime_quotes_cached.clear()
+    fetch_official_eod_snapshot.clear()
     st.rerun()
 
 st.sidebar.markdown("---")
 st.sidebar.markdown("### 🏦 國泰證券交割與風控中心")
-base_cash_input = st.sidebar.number_input(
-    "帳戶原始總資金（元｜含庫存投入成本）",
+st.sidebar.number_input(
+    "帳戶原始總資金（固定本金｜不隨漲跌或平倉變動）",
     min_value=0,
-    value=int(st.session_state["saved_base_cash"]),
     step=1000,
+    key="base_cash_widget",
+    on_change=_sync_base_cash_from_widget,
+    help="固定記錄您的初始投入本金；已實現損益將由帳本自動累計，不會改動此欄位。",
 )
-
-if base_cash_input != st.session_state["saved_base_cash"]:
-    st.session_state["saved_base_cash"] = int(
-        base_cash_input
-    )
-    persist_state(
-        st.session_state["saved_base_cash"],
-        st.session_state["saved_holdings"],
-        st.session_state["trade_history"],
-    )
 
 # 動態資金指標佔位區（由即時片段同步刷新數值）
 sidebar_metrics_box = st.sidebar.empty()
@@ -1805,6 +1938,7 @@ with st.sidebar.expander(
                 ]
                 r_hist = restored.get("trade_history", [])
                 st.session_state["saved_base_cash"] = r_cash
+                st.session_state["base_cash_widget"] = r_cash
                 st.session_state["saved_holdings"] = r_hold
                 st.session_state["trade_history"] = r_hist
                 st.session_state["editor_version"] += 1
@@ -1976,8 +2110,20 @@ def render_live_radar_fragment():
                 "稅後報酬率(%)": round(u_roi, 2),
             })
 
+    # 由交易帳本自動累計已實現損益，絕不改動 saved_base_cash
+    fixed_base_cash = int(
+        st.session_state["saved_base_cash"]
+    )
+    total_realized_pnl = sum(
+        int(x.get("稅後已實現損益", 0))
+        for x in st.session_state["trade_history"]
+        if x.get("類別") == "賣出"
+    )
+    realized_account_capital = (
+        fixed_base_cash + total_realized_pnl
+    )
     cash_avail = max(
-        0, int(base_cash_input) - total_buy_cost
+        0, realized_account_capital - total_buy_cost
     )
     total_equity = cash_avail + calc_net_stock_val
     risk_1r = total_equity * CONFIG["risk_per_trade_pct"]
@@ -1990,7 +2136,6 @@ def render_live_radar_fragment():
         )
     )
 
-    # 將最新市場快照存入 session_state 供下方 Stage 3 & Stage 4 無縫使用
     st.session_state["live_snapshot"] = {
         "taiex": taiex,
         "etf_df": etf_df,
@@ -2015,9 +2160,7 @@ def render_live_radar_fragment():
             "帳戶預估總淨值（稅後）",
             f"{total_equity:,} 元",
             delta=(
-                f"未實現淨損益 {calc_unrealized_net_pnl:+,} 元"
-                if total_buy_cost > 0
-                else "目前全現金待機"
+                f"已實現 {total_realized_pnl:+,} ｜ 未實現 {calc_unrealized_net_pnl:+,}"
             ),
         )
         c_r1, c_r2 = st.columns(2)
@@ -2030,7 +2173,8 @@ def render_live_radar_fragment():
             st.warning(f"🔒 已持倉自動排除：{sec_str}")
 
     # 頂部專業終端橫幅與大盤多空戰情儀表
-    latest_dt = taiex.index[-1].strftime("%Y-%m-%d")
+    latest_dt_ts = taiex.index[-1]
+    latest_dt = latest_dt_ts.strftime("%Y-%m-%d")
     idx = taiex.iloc[-1]
     live_tick_time = live_map.get("^TWII", {}).get(
         "time", ""
@@ -2064,10 +2208,10 @@ def render_live_radar_fragment():
         st.markdown(
             f"""
             <div class="terminal-banner">
-                <div class="terminal-title">📈 台股雙段順勢波段量化終端 <span style="font-size:0.95rem; color:#38bdf8;">v6.4 Pro 鎖定風控版</span></div>
+                <div class="terminal-title">📈 台股雙段順勢波段量化終端 <span style="font-size:0.95rem; color:#38bdf8;">v6.5 Pro 日期校準版</span></div>
                 <div class="terminal-sub">
                     <span class="badge-pill {pill_cls}">{pill_txt}</span>
-                    基準日：<b>{latest_dt}</b> ｜ 載入：<b>{len(stock_dict)}/{TOTAL_UNIVERSE} 檔</b> ｜ 即時更新：<b>{fetch_time}</b>（基期 {hist_sync_time}）{auto_badge}{missing_txt}{ex_div_txt}
+                    基準交易日：<b>{latest_dt}</b> ｜ 載入：<b>{len(stock_dict)}/{TOTAL_UNIVERSE} 檔</b> ｜ 即時更新：<b>{fetch_time}</b>（基期 {hist_sync_time}）{auto_badge}{missing_txt}{ex_div_txt}
                 </div>
             </div>
             """,
@@ -2085,6 +2229,7 @@ def render_live_radar_fragment():
             key="fast_refresh_btn",
         ):
             fetch_realtime_quotes_cached.clear()
+            fetch_official_eod_snapshot.clear()
             st.rerun()
 
     bull_switch = (
@@ -2236,7 +2381,7 @@ def render_live_radar_fragment():
                 "（標準 80% 配置）"
             )
 
-        # 修正 Bug 2：分母使用乘法 * (1 + fee_rate)
+        # 修正：分母使用乘法 * (1 + fee_rate)
         etf_shares = math.floor(
             min(budget, cash_avail)
             / (
@@ -2280,11 +2425,11 @@ def render_live_radar_fragment():
             )
 
     # ------------------------------------------------------
-    # 第二階段（Stage 2）：200 檔主流標的五道濾網掃描
+    # 第二階段（Stage 2）：200 檔主流標的五道濾網掃描（含強制交易日對齊閘門）
     # ------------------------------------------------------
     render_stage_header(
         f"🎯 第二階段（Stage 2）：{TOTAL_UNIVERSE} 檔主流標的五道濾網掃描",
-        "排序依據：近 20 日報酬率 (ROC_20) 由強至弱",
+        f"強制對齊大盤交易日 ({latest_dt}) ｜ 排序：近 20 日報酬率 (ROC_20)",
     )
 
     flt_c1, flt_c2, flt_c3 = st.columns([2, 2, 2])
@@ -2306,10 +2451,19 @@ def render_live_radar_fragment():
 
     passed_rows = []
     watch_rows = []
+    stale_stocks = []
 
     for ticker, sdf in stock_dict.items():
         name, sector = STOCK_UNIVERSE[ticker]
         code_clean = strip_suffix(ticker)
+
+        # 【關鍵日期對齊閘門】資料日期落後大盤最新交易日者（例如仍停在 12/10），嚴禁納入候選
+        bar_date_str = sdf.index[-1].strftime("%Y-%m-%d")
+        if sdf.index[-1].date() < latest_dt_ts.date():
+            stale_stocks.append(
+                f"{code_clean}{name}({bar_date_str})"
+            )
+            continue
 
         if kw_filter and (
             kw_filter not in code_clean
@@ -2400,6 +2554,7 @@ def render_live_radar_fragment():
         b_info = calc_buy_detail(r["Close"], buy_shares)
 
         row_info = {
+            "報價日期": bar_date_str,
             "代號": code_clean,
             "名稱": name,
             "所屬族群": sector,
@@ -2438,6 +2593,13 @@ def render_live_radar_fragment():
             passed_rows.append(row_info)
         elif f1 and f2 and f3 and f4:
             watch_rows.append(row_info)
+
+    if stale_stocks:
+        st.warning(
+            f"🛡️ 已自動隔離 {len(stale_stocks)} 檔資料未同步至 {latest_dt} 之舊報價標的："
+            f"{', '.join(stale_stocks[:12])}"
+            + (" ..." if len(stale_stocks) > 12 else "")
+        )
 
     stage2_col_cfg = {
         "最新成交價": st.column_config.NumberColumn(
@@ -2597,7 +2759,6 @@ with tab_hold:
                 else 0.0
             )
 
-            # 檢查大盤是否已站穩季線且 20MA > 60MA 觸發階段切換
             if (
                 idx["Close"] > idx["MA60"]
                 and idx["MA20"] > idx["MA60"]
@@ -2713,7 +2874,6 @@ with tab_hold:
             else 0.0
         )
 
-        # 優先採用鎖定之進場日與初始停損價，杜絕股價回測時動態反推失真
         if locked_stp > 0:
             init_stp = round(locked_stp, 2)
         else:
@@ -3101,10 +3261,6 @@ with tab_hold:
                     else 0.0
                 )
 
-                new_cash = (
-                    int(st.session_state["saved_base_cash"])
-                    + r_pnl
-                )
                 upd_list = []
                 for idx_h, h_it in enumerate(
                     st.session_state["saved_holdings"]
@@ -3148,15 +3304,13 @@ with tab_hold:
                     "備註": f"平倉結算(買均 {o_buy:.2f})",
                 })
 
-                st.session_state[
-                    "saved_base_cash"
-                ] = new_cash
+                # 保持 saved_base_cash 固定為原始本金，已實現損益由 trade_history 自動累計
                 st.session_state[
                     "saved_holdings"
                 ] = upd_list
                 st.session_state["editor_version"] += 1
                 persist_state(
-                    new_cash,
+                    st.session_state["saved_base_cash"],
                     upd_list,
                     st.session_state["trade_history"],
                 )
@@ -3191,7 +3345,6 @@ with tab_pnl:
         if sell_records
         else 0.0
     )
-    # 修正 Bug 1：使用乘法 * 100
     unrealized_roi_pct = (
         (calc_unrealized_net_pnl / total_buy_cost * 100)
         if total_buy_cost > 0
