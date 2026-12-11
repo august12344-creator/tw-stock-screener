@@ -20,7 +20,7 @@ urllib3.disable_warnings(
 # 1. 網頁基本設定與策略常數（國泰證券 2.8 折精準費率）
 # ==========================================================
 st.set_page_config(
-    page_title="台股量化波段交易終端 v6.2 Pro",
+    page_title="台股量化波段交易終端 v6.3 Pro",
     page_icon="📈",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -598,7 +598,7 @@ if "editor_version" not in st.session_state:
 
 
 # ==========================================================
-# 5. 快取分離雙引擎：歷史基期 (4hr) ＋ Fugle／證交所並行即時盤 (5sec)
+# 5. 快取分離雙引擎：歷史基期 (4hr) ＋ Fugle／證交所／期交所並行即時盤 (5sec)
 # ==========================================================
 def get_fugle_api_key() -> str:
     try:
@@ -872,6 +872,127 @@ def fetch_historical_base_data():
     )
 
 
+def fetch_taifex_txf_front_month() -> dict:
+    """抓取期交所台指期近月即時報價（自動依台灣時間切換日盤／夜盤）"""
+    tw_now = datetime.datetime.now(TW_TZ)
+    hhmm = tw_now.hour * 100 + tw_now.minute
+
+    if hhmm >= 1500 or hhmm < 845:
+        session_order = [("1", "夜盤"), ("0", "日盤")]
+    else:
+        session_order = [("0", "日盤"), ("1", "夜盤")]
+
+    url = (
+        "https://mis.taifex.com.tw/futures/api/"
+        "getQuoteList"
+    )
+    referer_url = (
+        "https://mis.taifex.com.tw/futures/"
+        "RegularSession/EquityIndices/FuturesDomestic/"
+    )
+    headers = {
+        "User-Agent": "Mozilla/5.0",
+        "Content-Type": "application/json;charset=UTF-8",
+        "Referer": referer_url,
+    }
+
+    def _p_txf_num(val):
+        try:
+            s = str(val).replace(",", "").strip()
+            if s in ("", "-", "--"):
+                return None
+            return float(s)
+        except Exception:
+            return None
+
+    for m_type, session_label in session_order:
+        payload = {
+            "MarketType": m_type,
+            "SymbolType": "F",
+            "KindID": "1",
+            "CID": "TXF",
+            "ExpireMonth": "",
+            "RowSize": "全部",
+            "PageNo": "",
+            "SortColumn": "",
+            "AscDesc": "A",
+        }
+        try:
+            resp = requests.post(
+                url,
+                json=payload,
+                headers=headers,
+                timeout=4,
+                verify=False,
+            )
+            if resp.status_code != 200:
+                continue
+            data = resp.json()
+            quotes = data.get("RtData", {}).get(
+                "QuoteList", []
+            )
+
+            for q in quotes:
+                sym_id = str(
+                    q.get("SymbolID", "")
+                ).strip()
+                disp_name = str(
+                    q.get("DispCName", "")
+                ).strip()
+
+                if (
+                    not sym_id.startswith("TXF")
+                    or sym_id.endswith("-S")
+                    or "/" in sym_id
+                    or "現貨" in disp_name
+                ):
+                    continue
+
+                last_px = _p_txf_num(q.get("CLastPrice"))
+                ref_px = _p_txf_num(q.get("CRefPrice"))
+                diff_px = _p_txf_num(q.get("CDiff"))
+                if (
+                    last_px is None
+                    and ref_px is not None
+                ):
+                    last_px = ref_px
+                if (
+                    diff_px is None
+                    and last_px is not None
+                    and ref_px is not None
+                ):
+                    diff_px = last_px - ref_px
+
+                if last_px is not None and last_px > 0:
+                    return {
+                        "name": disp_name or "台指期近月",
+                        "session": session_label,
+                        "price": last_px,
+                        "diff": diff_px or 0.0,
+                        "high": (
+                            _p_txf_num(q.get("CHighPrice"))
+                            or last_px
+                        ),
+                        "low": (
+                            _p_txf_num(q.get("CLowPrice"))
+                            or last_px
+                        ),
+                        "vol": int(
+                            _p_txf_num(
+                                q.get("CTotalVolume")
+                            )
+                            or 0
+                        ),
+                        "time": str(
+                            q.get("CTime", "")
+                        ).strip(),
+                    }
+        except Exception:
+            continue
+
+    return {}
+
+
 def fetch_fugle_realtime_quotes(
     api_key: str, target_codes: set
 ) -> dict:
@@ -1117,7 +1238,7 @@ def fetch_realtime_quotes_cached(
     fugle_key: str = "",
     prefer_fugle: bool = False,
 ):
-    """Fugle ＋ 證交所 MIS 雙引擎即時盤價快取（5 秒更新）"""
+    """Fugle ＋ 證交所 MIS ＋ 期交所台指期三引擎即時盤價快取（5 秒更新）"""
     target_codes = (
         {"0050"}
         | {strip_suffix(t) for t in tickers_tuple}
@@ -1128,40 +1249,55 @@ def fetch_realtime_quotes_cached(
         }
     )
 
-    live_map = {}
-    quote_source = "證交所盤後／歷史基期"
-
-    if prefer_fugle and fugle_key:
-        live_map = fetch_fugle_realtime_quotes(
-            fugle_key, target_codes
+    with concurrent.futures.ThreadPoolExecutor(
+        max_workers=2
+    ) as ex_txf:
+        fut_txf = ex_txf.submit(
+            fetch_taifex_txf_front_month
         )
-        if live_map:
-            quote_source = "富果 Fugle 即時專線"
 
-    if not live_map:
-        live_map = fetch_twse_realtime_quotes_parallel(
-            tickers_tuple, extra_codes_tuple
-        )
-        if live_map:
-            quote_source = "證交所／櫃買即時"
+        live_map = {}
+        quote_source = "證交所盤後／歷史基期"
 
-    if (
-        (len(live_map) < 20 or "^TWII" not in live_map)
-        and fugle_key
-        and not prefer_fugle
-    ):
-        fugle_map = fetch_fugle_realtime_quotes(
-            fugle_key, target_codes
-        )
-        if fugle_map:
-            live_map.update(fugle_map)
-            quote_source = "富果 Fugle 備援接手"
+        if prefer_fugle and fugle_key:
+            live_map = fetch_fugle_realtime_quotes(
+                fugle_key, target_codes
+            )
+            if live_map:
+                quote_source = "富果 Fugle 即時專線"
+
+        if not live_map:
+            live_map = fetch_twse_realtime_quotes_parallel(
+                tickers_tuple, extra_codes_tuple
+            )
+            if live_map:
+                quote_source = "證交所／櫃買即時"
+
+        if (
+            (len(live_map) < 20 or "^TWII" not in live_map)
+            and fugle_key
+            and not prefer_fugle
+        ):
+            fugle_map = fetch_fugle_realtime_quotes(
+                fugle_key, target_codes
+            )
+            if fugle_map:
+                live_map.update(fugle_map)
+                quote_source = "富果 Fugle 備援接手"
+
+        txf_info = fut_txf.result()
 
     tw_now_str = datetime.datetime.now(TW_TZ).strftime(
         "%Y-%m-%d %H:%M:%S"
     )
     live_ok = len(live_map) > 0
-    return live_map, tw_now_str, quote_source, live_ok
+    return (
+        live_map,
+        tw_now_str,
+        quote_source,
+        live_ok,
+        txf_info,
+    )
 
 
 def add_indicators(df: pd.DataFrame) -> pd.DataFrame:
@@ -1402,6 +1538,7 @@ def render_live_terminal():
         fetch_time,
         quote_source,
         live_active,
+        txf_info,
     ) = fetch_realtime_quotes_cached(
         tuple(STOCK_UNIVERSE.keys()),
         tuple(sorted(extra_codes_set)),
@@ -1648,7 +1785,7 @@ def render_live_terminal():
                         st.error(f"備份檔格式錯誤：{err}")
 
     # ======================================================
-    # 8. 頂部專業終端橫幅與大盤多空戰情儀表
+    # 8. 頂部專業終端橫幅與大盤多空戰情儀表（含台指期近月）
     # ======================================================
     latest_dt = taiex.index[-1].strftime("%Y-%m-%d")
     idx = taiex.iloc[-1]
@@ -1676,7 +1813,7 @@ def render_live_terminal():
         st.markdown(
             f"""
             <div class="terminal-banner">
-                <div class="terminal-title">📈 台股雙段順勢波段量化終端 <span style="font-size:0.95rem; color:#38bdf8;">v6.2 Pro Fugle 雙引擎版</span></div>
+                <div class="terminal-title">📈 台股雙段順勢波段量化終端 <span style="font-size:0.95rem; color:#38bdf8;">v6.3 Pro Fugle 雙引擎版</span></div>
                 <div class="terminal-sub">
                     <span class="badge-pill {pill_cls}">{pill_txt}</span>
                     基準日：<b>{latest_dt}</b> ｜ 載入：<b>{len(stock_dict)}/{TOTAL_UNIVERSE} 檔</b> ｜ 即時更新：<b>{fetch_time}</b>（基期 {hist_sync_time}）{auto_badge}{missing_txt}
@@ -1713,16 +1850,28 @@ def render_live_terminal():
         else 0.0
     )
 
-    col1, col2, col3, col4, col5 = st.columns(5)
+    col1, col2, col3, col4, col5, col6 = st.columns(6)
     col1.metric(
         "加權指數 (TAIEX)",
         f"{idx['Close']:,.2f}",
         f"{idx_chg:+.2f} ({idx_chg_pct:+.2f}%)",
     )
-    col2.metric("5MA (週線)", f"{idx['MA5']:,.2f}")
-    col3.metric("10MA (雙週線)", f"{idx['MA10']:,.2f}")
-    col4.metric("20MA (月線)", f"{idx['MA20']:,.2f}")
-    col5.metric("60MA (季線)", f"{idx['MA60']:,.2f}")
+    if txf_info:
+        spread = txf_info["price"] - float(idx["Close"])
+        col2.metric(
+            f"{txf_info['name']} ({txf_info['session']})",
+            f"{txf_info['price']:,.0f}",
+            f"{txf_info['diff']:+.0f} (價差 {spread:+.0f})",
+        )
+    else:
+        col2.metric(
+            "台指期近月", "暫無報價", "非交易時段或連線逾時"
+        )
+
+    col3.metric("5MA (週線)", f"{idx['MA5']:,.2f}")
+    col4.metric("10MA (雙週線)", f"{idx['MA10']:,.2f}")
+    col5.metric("20MA (月線)", f"{idx['MA20']:,.2f}")
+    col6.metric("60MA (季線)", f"{idx['MA60']:,.2f}")
 
     if bull_switch:
         st.markdown(
