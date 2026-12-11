@@ -260,14 +260,17 @@ DATA_FILE = "portfolio_data.json"
 
 
 # ==========================================================
-# 2. 機構級量化交易終端 UI 樣式引擎
+# 2. 機構級量化交易終端 UI 樣式引擎（含頂部防裁切留白）
 # ==========================================================
 def inject_pro_css():
     st.markdown(
         """
         <style>
+        header[data-testid="stHeader"] {
+            background: transparent;
+        }
         .block-container {
-            padding-top: 1.4rem;
+            padding-top: 3.6rem;
             padding-bottom: 2.5rem;
             max-width: 1480px;
         }
@@ -1375,7 +1378,7 @@ with top_c1:
         unsafe_allow_html=True,
     )
 with top_c2:
-    st.markdown("<div style='height:12px'></div>", unsafe_allow_html=True)
+    st.markdown("<div style='height:18px'></div>", unsafe_allow_html=True)
     if st.button(
         "⚡ 立即刷新報價",
         use_container_width=True,
