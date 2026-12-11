@@ -725,7 +725,7 @@ def _sync_base_cash_from_widget():
 
 
 # ==========================================================
-# 5. 極致效能雙引擎：全並行磁碟快取 (4hr) ＋ NumPy 向量化掃描 (5sec)
+# 5. 極致效能雙引擎：分批防限流磁碟快取 (4hr) ＋ NumPy 向量化掃描 (5sec)
 # ==========================================================
 def get_fugle_api_key() -> str:
     try:
@@ -1014,12 +1014,12 @@ def clear_disk_hist_cache():
 
 @st.cache_data(ttl=14400, show_spinner=False)
 def fetch_historical_base_data():
-    """全並行歷史日線基期引擎（含當日磁碟快取與預聚合向量產生）"""
+    """歷史日線基期引擎（分批防 Yahoo 429 限流 ＋ 並行指數抓取 ＋ 當日磁碟快照）"""
     tw_now = datetime.datetime.now(TW_TZ)
     today_tag = tw_now.strftime("%Y%m%d")
     cache_path = f"{HIST_CACHE_PREFIX}{today_tag}.pkl"
 
-    # 1. 優先讀取當日磁碟快取（重啟或重開視窗 0.1 秒秒開）
+    # 1. 優先讀取當日磁碟快取（完整度 >= 90% 即 0.1 秒秒開）
     if os.path.exists(cache_path):
         try:
             with open(cache_path, "rb") as f:
@@ -1028,7 +1028,8 @@ def fetch_historical_base_data():
                 isinstance(cached_pkg, tuple)
                 and len(cached_pkg) == 6
                 and not cached_pkg[0].empty
-                and len(cached_pkg[2]) >= 150
+                and len(cached_pkg[2])
+                >= int(TOTAL_UNIVERSE * 0.9)
             ):
                 return cached_pkg
         except Exception:
@@ -1047,7 +1048,25 @@ def fetch_historical_base_data():
     tickers = list(STOCK_UNIVERSE.keys())
     month_tags = _recent_month_tags(tw_now, 4)
 
-    # 2. 全並行抓取：大盤 4 個月 ＋ 0050 4 個月 ＋ 200 檔批次日線同時啟動
+    stock_hist_dict = {}
+
+    def _extract_hist_batch(batch_df, target_list):
+        if batch_df is None or batch_df.empty:
+            return
+        for t in target_list:
+            if t in stock_hist_dict:
+                continue
+            sub = pd.DataFrame()
+            if isinstance(batch_df.columns, pd.MultiIndex):
+                if t in batch_df.columns.get_level_values(0):
+                    sub = batch_df[t]
+            elif len(target_list) == 1:
+                sub = batch_df
+            cdf = clean_df(sub)
+            if len(cdf) >= 64:
+                stock_hist_dict[t] = cdf
+
+    # 2. 背景啟動大盤與 0050 官方月線，主執行緒同步執行分批低併發下載（避開 Yahoo 429 限流）
     with concurrent.futures.ThreadPoolExecutor(
         max_workers=6
     ) as ex:
@@ -1061,26 +1080,33 @@ def fetch_historical_base_data():
             )
             for m in month_tags
         ]
-        fut_yf_batch = ex.submit(
-            yf.download,
-            tickers,
-            start=start_dt,
-            end=end_dt,
-            group_by="ticker",
-            auto_adjust=False,
-            progress=False,
-            threads=True,
-        )
 
-        taiex_rows = []
-        for f_t in fut_taiex_list:
-            taiex_rows.extend(f_t.result())
+        # 每批 50 檔 + threads=3 + 0.6 秒間隔，兼顧速度與 Yahoo 頻率安全閾值
+        batch_size = 50
+        for idx_b in range(0, len(tickers), batch_size):
+            chunk = tickers[idx_b : idx_b + batch_size]
+            try:
+                raw_chunk = yf.download(
+                    chunk,
+                    start=start_dt,
+                    end=end_dt,
+                    group_by="ticker",
+                    auto_adjust=False,
+                    progress=False,
+                    threads=3,
+                )
+                _extract_hist_batch(raw_chunk, chunk)
+            except Exception:
+                pass
+            if idx_b + batch_size < len(tickers):
+                time.sleep(0.6)
 
-        etf_rows = []
-        for f_e in fut_etf_list:
-            etf_rows.extend(f_e.result())
-
-        raw_batch = fut_yf_batch.result()
+        taiex_rows = [
+            r for f_t in fut_taiex_list for r in f_t.result()
+        ]
+        etf_rows = [
+            r for f_e in fut_etf_list for r in f_e.result()
+        ]
 
     if taiex_rows:
         df_t = pd.DataFrame(taiex_rows).set_index("Date")
@@ -1122,43 +1148,29 @@ def fetch_historical_base_data():
         )
         etf_base = clean_df(etf_raw)
 
-    stock_hist_dict = {}
-
-    def _extract_hist_batch(batch_df, target_list):
-        if batch_df is None or batch_df.empty:
-            return
-        for t in target_list:
-            if t in stock_hist_dict:
-                continue
-            sub = pd.DataFrame()
-            if isinstance(batch_df.columns, pd.MultiIndex):
-                if t in batch_df.columns.get_level_values(0):
-                    sub = batch_df[t]
-            elif len(target_list) == 1:
-                sub = batch_df
-            cdf = clean_df(sub)
-            if len(cdf) >= 64:
-                stock_hist_dict[t] = cdf
-
-    _extract_hist_batch(raw_batch, tickers)
-
+    # 3. 針對少數漏網標的執行低並發退避補抓，確保完整入庫
     retry_tickers = [
         t for t in tickers if t not in stock_hist_dict
     ]
     if retry_tickers:
-        for idx_c in range(0, len(retry_tickers), 30):
-            chunk = retry_tickers[idx_c:idx_c + 30]
-            time.sleep(0.15)
-            raw_retry = yf.download(
-                chunk,
-                start=retry_start_dt,
-                end=end_dt,
-                group_by="ticker",
-                auto_adjust=False,
-                progress=False,
-                threads=True,
-            )
-            _extract_hist_batch(raw_retry, chunk)
+        time.sleep(1.5)
+        for idx_c in range(0, len(retry_tickers), 25):
+            chunk = retry_tickers[idx_c : idx_c + 25]
+            try:
+                raw_retry = yf.download(
+                    chunk,
+                    start=retry_start_dt,
+                    end=end_dt,
+                    group_by="ticker",
+                    auto_adjust=False,
+                    progress=False,
+                    threads=False,
+                )
+                _extract_hist_batch(raw_retry, chunk)
+            except Exception:
+                pass
+            if idx_c + 25 < len(retry_tickers):
+                time.sleep(1.0)
 
     universe_vectors = precompute_universe_snapshot_vectors(
         stock_hist_dict
@@ -1179,7 +1191,7 @@ def fetch_historical_base_data():
         hist_sync_time,
     )
 
-    # 3. 寫入當日磁碟快取並清理舊日快取
+    # 4. 寫入當日磁碟快取並清理舊日快取
     try:
         for old_f in glob.glob(f"{HIST_CACHE_PREFIX}*.pkl"):
             if old_f != cache_path:
@@ -1311,7 +1323,6 @@ def fetch_taifex_txf_front_month() -> dict:
     wd = tw_now.weekday()
     hhmm = tw_now.hour * 100 + tw_now.minute
 
-    # 週末（週六 05:05 後至週一 08:40 前）及平日收盤轉換空窗略過請求
     if (
         (wd == 5 and hhmm > 505)
         or wd == 6
@@ -1596,30 +1607,35 @@ def fetch_fugle_realtime_quotes(
 
 def fetch_twse_realtime_quotes_parallel(
     extra_codes_tuple: tuple = (),
+    index_only: bool = False,
 ) -> dict:
-    """證交所／櫃買中心 MIS 單波全並行即時盤價（55檔/批 × 6執行緒）"""
-    channels = ["tse_t00.tw", "tse_0050.tw"]
-    known_codes = {"0050"}
-    for t in STOCK_UNIVERSE:
-        c = strip_suffix(t)
-        known_codes.add(c)
-        if t.endswith(".TW"):
-            channels.append(f"tse_{c}.tw")
-        elif t.endswith(".TWO"):
-            channels.append(f"otc_{c}.two")
-
-    if extra_codes_tuple:
-        for raw_c in extra_codes_tuple:
-            c = strip_suffix(raw_c)
-            if c and c not in known_codes:
+    """證交所／櫃買中心 MIS 限流安全即時盤價（70檔/批 × 2執行緒錯峰 ＋ 漲跌停委買賣補齊）"""
+    if index_only:
+        batches = ["tse_t00.tw"]
+    else:
+        channels = ["tse_t00.tw", "tse_0050.tw"]
+        known_codes = {"0050"}
+        for t in STOCK_UNIVERSE:
+            c = strip_suffix(t)
+            known_codes.add(c)
+            if t.endswith(".TW"):
                 channels.append(f"tse_{c}.tw")
+            elif t.endswith(".TWO"):
                 channels.append(f"otc_{c}.two")
 
-    channels = sorted(list(set(channels)))
-    batches = [
-        "|".join(channels[i:i + 55])
-        for i in range(0, len(channels), 55)
-    ]
+        if extra_codes_tuple:
+            for raw_c in extra_codes_tuple:
+                c = strip_suffix(raw_c)
+                if c and c not in known_codes:
+                    channels.append(f"tse_{c}.tw")
+                    channels.append(f"otc_{c}.two")
+
+        channels = sorted(list(set(channels)))
+        batches = [
+            "|".join(channels[i : i + 70])
+            for i in range(0, len(channels), 70)
+        ]
+
     headers = {
         "User-Agent": "Mozilla/5.0",
         "Referer": "https://mis.twse.com.tw/",
@@ -1632,7 +1648,10 @@ def fetch_twse_realtime_quotes_parallel(
         except Exception:
             return None
 
-    def _query_one_batch(batch_str: str) -> dict:
+    def _query_one_batch(idx_and_batch: tuple) -> dict:
+        b_idx, batch_str = idx_and_batch
+        if b_idx > 0:
+            time.sleep(0.15 * b_idx)
         res = {}
         url = (
             "https://mis.twse.com.tw/stock/api/"
@@ -1646,7 +1665,7 @@ def fetch_twse_realtime_quotes_parallel(
             )
             try:
                 resp = sess.get(
-                    url, headers=headers, timeout=3.5
+                    url, headers=headers, timeout=4.5
                 )
                 if resp.status_code != 200:
                     return res
@@ -1662,12 +1681,18 @@ def fetch_twse_realtime_quotes_parallel(
 
                     last_px = _p_px(msg.get("z"))
                     open_px = _p_px(msg.get("o"))
-                    if last_px is None and open_px is not None:
+                    if last_px is None:
                         bids = str(
                             msg.get("b", "")
                         ).split("_")
-                        if bids:
-                            last_px = _p_px(bids[0])
+                        asks = str(
+                            msg.get("a", "")
+                        ).split("_")
+                        last_px = (
+                            (_p_px(bids[0]) if bids else None)
+                            or (_p_px(asks[0]) if asks else None)
+                            or open_px
+                        )
                     if last_px is None:
                         continue
 
@@ -1716,10 +1741,10 @@ def fetch_twse_realtime_quotes_parallel(
 
     live_map = {}
     with concurrent.futures.ThreadPoolExecutor(
-        max_workers=6
+        max_workers=2
     ) as executor:
         for partial_map in executor.map(
-            _query_one_batch, batches
+            _query_one_batch, enumerate(batches)
         ):
             live_map.update(partial_map)
 
@@ -1765,7 +1790,6 @@ def fetch_realtime_quotes_cached(
             if live_map:
                 quote_source = "富果 Fugle 即時專線"
 
-        # 盤中時段優先走證交所 MIS；非交易時段直接走官方收盤快照省去空等
         if not live_map and not is_off_hours:
             live_map = fetch_twse_realtime_quotes_parallel(
                 extra_codes_tuple
@@ -1810,10 +1834,9 @@ def fetch_realtime_quotes_cached(
             ):
                 quote_source = "證交所／櫃買官方日收盤"
 
-        # 若非交易時段仍缺大盤指數，補查一次 MIS 取得最近一交易日大盤收盤
         if "^TWII" not in live_map and is_off_hours:
             mis_idx = fetch_twse_realtime_quotes_parallel(
-                ()
+                (), index_only=True
             )
             if "^TWII" in mis_idx:
                 live_map["^TWII"] = mis_idx["^TWII"]
@@ -2161,7 +2184,7 @@ def scan_stage2_vectorized(
                 ma20_5d_ago_base[p_idx],
             ) = p_vals
 
-    # 向量化計算所有技術指標
+    # 向量化安全計算所有技術指標（防除零與 NaN）
     ma5 = ((sum_c4 - 4.0 * div_gap) + close_px) / 5.0
     ma10 = ((sum_c9 - 9.0 * div_gap) + close_px) / 10.0
     ma20 = ((sum_c19 - 19.0 * div_gap) + close_px) / 20.0
@@ -2171,8 +2194,12 @@ def scan_stage2_vectorized(
     low_5d = np.minimum(low_4d - div_gap, low_px)
     adj_c20 = np.maximum(0.01, close_20_ago - div_gap)
     roc_20 = (close_px - adj_c20) / adj_c20
-    bias_10 = (close_px - ma10) / ma10
-    bias_60 = (close_px - ma60) / ma60
+    bias_10 = np.where(
+        ma10 > 0, (close_px - ma10) / ma10, np.nan
+    )
+    bias_60 = np.where(
+        ma60 > 0, (close_px - ma60) / ma60, np.nan
+    )
     daily_chg = np.where(
         prev_close > 0,
         (close_px - prev_close) / prev_close,
@@ -2213,6 +2240,12 @@ def scan_stage2_vectorized(
         ui_mask &= ~sec_blocked_arr
 
     # 五道量化濾網向量化布林遮罩
+    finite_ok = (
+        np.isfinite(ma60)
+        & np.isfinite(ma20_5d_ago)
+        & np.isfinite(bias_10)
+        & np.isfinite(bias_60)
+    )
     f1 = (
         (close_px > ma60)
         & (close_px > ma5)
@@ -2227,7 +2260,7 @@ def scan_stage2_vectorized(
         & (bias_60 >= 0.0)
         & (bias_60 <= CONFIG["max_bias_60ma"])
     )
-    base_watch_mask = ui_mask & f1 & f2 & f3 & f4
+    base_watch_mask = ui_mask & finite_ok & f1 & f2 & f3 & f4
 
     is_black_k = (close_px < open_px) & (
         daily_chg > -0.095
@@ -2236,7 +2269,11 @@ def scan_stage2_vectorized(
         daily_chg < 0.095
     )
     init_stop = np.maximum(low_5d, ma20)
-    stop_dist_pct = (close_px - init_stop) / close_px
+    stop_dist_pct = np.where(
+        close_px > 0,
+        (close_px - init_stop) / close_px,
+        np.nan,
+    )
     valid_stop = (
         (stop_dist_pct >= CONFIG["min_stop_pct"])
         & (stop_dist_pct <= CONFIG["max_stop_pct"])
@@ -3674,7 +3711,6 @@ with tab_hold:
 
                 if raw_code and buy_p > 0 and shares > 0:
                     if not in_dt or in_stp <= 0:
-                        # 若為新登錄標的，僅在提交當下針對該單一標的建立 DataFrame 算初始停損
                         if not any(
                             strip_suffix(t) == raw_code
                             for t in on_demand_dfs
