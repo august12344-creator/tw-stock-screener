@@ -75,7 +75,7 @@ def get_fugle_session() -> requests.Session:
 # 1. 網頁基本設定與策略常數（國泰證券 2.8 折精準費率）
 # ==========================================================
 st.set_page_config(
-    page_title="台股量化波段交易終端 v6.7 Pro",
+    page_title="台股量化波段交易終端 v6.8 Pro",
     page_icon="📈",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -782,6 +782,23 @@ def _parse_num(val):
         return None
 
 
+def _parse_signed_change(val):
+    """解析帶正負號或除權息 X 標記的官方漲跌價差"""
+    try:
+        s = (
+            str(val)
+            .replace(",", "")
+            .replace("+", "")
+            .replace("X", "")
+            .strip()
+        )
+        if not s or s in ("--", "---", "-", "N/A"):
+            return None
+        return float(s)
+    except Exception:
+        return None
+
+
 def _recent_month_tags(
     tw_now: datetime.datetime, n: int = 4
 ) -> list:
@@ -1214,7 +1231,7 @@ def fetch_historical_base_data():
 def fetch_official_eod_snapshot(
     target_codes_tuple: tuple,
 ) -> dict:
-    """證交所＋櫃買中心官方每日收盤行情全市場快照（補齊盤後/非交易時段 MIS 缺漏）"""
+    """證交所＋櫃買中心官方每日收盤行情全市場快照（含官方漲跌價差反推除息基準）"""
     target_set = set(target_codes_tuple)
     eod_map = {}
     headers = {"User-Agent": "Mozilla/5.0"}
@@ -1239,6 +1256,18 @@ def fetch_official_eod_snapshot(
                 h = _parse_num(row.get("HighestPrice")) or c
                 l = _parse_num(row.get("LowestPrice")) or c
                 vol = _parse_num(row.get("TradeVolume")) or 0.0
+                chg_val = _parse_signed_change(
+                    row.get("Change")
+                )
+                prev_c = (
+                    round(c - chg_val, 4)
+                    if (
+                        c is not None
+                        and chg_val is not None
+                        and (c - chg_val) > 0
+                    )
+                    else None
+                )
                 if dt and c and c > 0:
                     part[code] = {
                         "name": str(
@@ -1250,8 +1279,8 @@ def fetch_official_eod_snapshot(
                         "High": max(h, c, o),
                         "Low": min(l, c, o),
                         "Close": c,
-                        "Prev_Close": None,
-                        "has_ref": False,
+                        "Prev_Close": prev_c,
+                        "has_ref": (prev_c is not None),
                         "Volume": vol,
                     }
         except Exception:
@@ -1283,6 +1312,18 @@ def fetch_official_eod_snapshot(
                     _parse_num(row.get("TradingShares"))
                     or 0.0
                 )
+                chg_val = _parse_signed_change(
+                    row.get("Change")
+                )
+                prev_c = (
+                    round(c - chg_val, 4)
+                    if (
+                        c is not None
+                        and chg_val is not None
+                        and (c - chg_val) > 0
+                    )
+                    else None
+                )
                 if dt and c and c > 0:
                     part[code] = {
                         "name": str(
@@ -1294,8 +1335,8 @@ def fetch_official_eod_snapshot(
                         "High": max(h, c, o),
                         "Low": min(l, c, o),
                         "Close": c,
-                        "Prev_Close": None,
-                        "has_ref": False,
+                        "Prev_Close": prev_c,
+                        "has_ref": (prev_c is not None),
                         "Volume": vol,
                     }
         except Exception:
@@ -2288,7 +2329,9 @@ def scan_stage2_vectorized(
     )
     watch_only_mask = base_watch_mask & (~pass_mask)
 
-    def _build_rows_from_indices(indices_arr) -> list:
+    def _build_rows_from_indices(
+        indices_arr, include_fail_reason: bool = False
+    ) -> list:
         rows = []
         for idx_r in indices_arr:
             c_px = float(close_px[idx_r])
@@ -2329,7 +2372,8 @@ def scan_stage2_vectorized(
                 c_px,
                 float(prev_close[idx_r]),
             )
-            rows.append({
+
+            row_dict = {
                 "報價日期": str(bar_dates[idx_r]),
                 "代號": str(vec["codes"][idx_r]),
                 "名稱": str(vec["names"][idx_r]),
@@ -2344,6 +2388,35 @@ def scan_stage2_vectorized(
                     float(daily_chg[idx_r]) * 100.0, 2
                 ),
                 "當日K線型態": k_lbl,
+            }
+
+            if include_fail_reason:
+                reasons = []
+                if not not_limit_move[idx_r]:
+                    reasons.append("漲跌停鎖死/限制")
+                elif not is_black_k[idx_r]:
+                    reasons.append("非實體黑K")
+                if c_px < stp_px:
+                    reasons.append("跌破初始停損")
+                elif (
+                    stop_dist_pct[idx_r]
+                    < CONFIG["min_stop_pct"]
+                ):
+                    reasons.append(
+                        f"停損距<{CONFIG['min_stop_pct']*100:.1f}%"
+                    )
+                elif (
+                    stop_dist_pct[idx_r]
+                    > CONFIG["max_stop_pct"]
+                ):
+                    reasons.append(
+                        f"停損距>{CONFIG['max_stop_pct']*100:.1f}%"
+                    )
+                row_dict["未通過原因"] = (
+                    "、".join(reasons) if reasons else "未達標"
+                )
+
+            row_dict.update({
                 "20日報酬(%)": round(
                     float(roc_20[idx_r]) * 100.0, 2
                 ),
@@ -2364,13 +2437,14 @@ def scan_stage2_vectorized(
                 "預估手續費": int(b_info["fee"]),
                 "含費總扣款": int(b_info["total_cost"]),
             })
+            rows.append(row_dict)
         return rows
 
     passed_rows = _build_rows_from_indices(
-        np.where(pass_mask)[0]
+        np.where(pass_mask)[0], include_fail_reason=False
     )
     watch_rows = _build_rows_from_indices(
-        np.where(watch_only_mask)[0]
+        np.where(watch_only_mask)[0], include_fail_reason=True
     )
 
     return (
@@ -2489,7 +2563,7 @@ if not fugle_api_key:
 auto_refresh_10s = st.sidebar.toggle(
     "🔄 盤中自動刷新（每 10 秒）",
     value=False,
-    help="自動更新行情看板、Stage 1/2 選股雷達與 Stage 3 即時出場決策總表，不干擾下方庫存與帳本編輯。",
+    help="自動更新行情看板、Stage 1/2 選股雷達與 Stage 3 即時出場決策總表，不干擾搜尋輸入與下方庫存帳本編輯。",
 )
 if st.sidebar.button(
     "🗄️ 重載 200 檔歷史日線基期",
@@ -2633,10 +2707,35 @@ if taiex_hist.empty:
 
 
 # ==========================================================
-# 7. 局部自動刷新工作區（大盤儀表 ＋ Stage 1/2 向量雷達 ＋ Stage 3 出場監控）
+# 7. 觀察池篩選控制列（獨立於 10 秒自動輪詢外防止打字中斷）
+# ==========================================================
+flt_c1, flt_c2, flt_c3 = st.columns([2, 2, 2])
+kw_filter_val = flt_c1.text_input(
+    "🔍 搜尋股票代號或名稱",
+    placeholder="例如：2330 或 台積電",
+    key="radar_kw_input",
+).strip()
+sec_filter_val = flt_c2.selectbox(
+    "🏭 篩選細分族群",
+    options=["全部族群"] + ALL_SECTORS,
+    key="radar_sec_sel",
+)
+only_open_sec_val = flt_c3.checkbox(
+    "✅ 僅顯示可開倉族群（排除已持有族群）",
+    value=False,
+    key="radar_open_only_chk",
+)
+
+
+# ==========================================================
+# 8. 局部自動刷新工作區（大盤儀表 ＋ Stage 1/2 向量雷達 ＋ Stage 3 出場監控）
 # ==========================================================
 @st.fragment(run_every=10 if auto_refresh_10s else None)
-def render_live_monitoring_fragment():
+def render_live_monitoring_fragment(
+    kw_filter: str,
+    sec_filter: str,
+    only_open_sec: bool,
+):
     extra_codes_set = set()
     held_codes_set = set()
     for item in st.session_state["saved_holdings"]:
@@ -2885,24 +2984,6 @@ def render_live_monitoring_fragment():
         "time", ""
     )
 
-    # 讀取篩選器控制項
-    flt_c1, flt_c2, flt_c3 = st.columns([2, 2, 2])
-    kw_filter = flt_c1.text_input(
-        "🔍 搜尋股票代號或名稱",
-        placeholder="例如：2330 或 台積電",
-        key="radar_kw_input",
-    ).strip()
-    sec_filter = flt_c2.selectbox(
-        "🏭 篩選細分族群",
-        options=["全部族群"] + ALL_SECTORS,
-        key="radar_sec_sel",
-    )
-    only_open_sec = flt_c3.checkbox(
-        "✅ 僅顯示可開倉族群（排除已持有族群）",
-        value=False,
-        key="radar_open_only_chk",
-    )
-
     # 2. 執行 NumPy 一維向量化選股掃描（< 2 ms）
     (
         passed_rows,
@@ -2954,7 +3035,7 @@ def render_live_monitoring_fragment():
         st.markdown(
             f"""
             <div class="terminal-banner">
-                <div class="terminal-title">📈 台股雙段順勢波段量化終端 <span style="font-size:0.95rem; color:#38bdf8;">v6.7 Pro 極致效能版</span></div>
+                <div class="terminal-title">📈 台股雙段順勢波段量化終端 <span style="font-size:0.95rem; color:#38bdf8;">v6.8 Pro 極致效能版</span></div>
                 <div class="terminal-sub">
                     <span class="badge-pill {pill_cls}">{pill_txt}</span>
                     基準交易日：<b>{latest_dt}</b> ｜ 載入：<b>{len(stock_hist_dict)}/{TOTAL_UNIVERSE} 檔</b> ｜ 即時更新：<b>{fetch_time}</b>（基期 {hist_sync_time}）{auto_badge}{missing_txt}{ex_div_txt}
@@ -3560,11 +3641,13 @@ def render_live_monitoring_fragment():
         )
 
 
-render_live_monitoring_fragment()
+render_live_monitoring_fragment(
+    kw_filter_val, sec_filter_val, only_open_sec_val
+)
 
 
 # ==========================================================
-# 8. 互動編輯與帳本工作區（獨立於 10 秒自動輪詢外，確保打字輸入零中斷）
+# 9. 互動編輯與帳本工作區（獨立於 10 秒自動輪詢外，確保打字輸入零中斷）
 # ==========================================================
 snap = st.session_state["live_snapshot"]
 etf_df = snap["etf_df"]
@@ -3774,6 +3857,18 @@ with tab_hold:
                     )
                     entry_date_map[raw_code] = in_dt
 
+            # 若既有庫存執行加碼，自動重設「已減碼」為 False 以恢復初始防守紀律
+            scaled_in_set = {
+                c_chk
+                for c_chk, q_chk in new_qty_map.items()
+                if old_qty_map.get(c_chk, 0) > 0
+                and q_chk > old_qty_map[c_chk]
+            }
+            if scaled_in_set:
+                for c_item in cleaned:
+                    if c_item["代號"] in scaled_in_set:
+                        c_item["已減碼"] = False
+
             today_str = datetime.datetime.now(
                 TW_TZ
             ).strftime("%Y-%m-%d")
@@ -3830,7 +3925,7 @@ with tab_hold:
 
             if scaled_in_codes:
                 st.session_state["pending_toast"] = (
-                    f"⚠️ 偵測到加碼（{', '.join(scaled_in_codes)}），"
+                    f"⚠️ 偵測到加碼（{', '.join(scaled_in_codes)}），已自動重設「已減碼」狀態，"
                     "請確認「鎖定停損」是否需同步上移以控制單筆風險 <= 1R！"
                 )
 
