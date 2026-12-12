@@ -6,11 +6,17 @@ import math
 import time
 import pickle
 import shutil
+import hashlib
 import tempfile
 import threading
-import warnings
 import datetime
 import concurrent.futures
+from decimal import (
+    Decimal,
+    ROUND_FLOOR,
+    ROUND_CEILING,
+    ROUND_HALF_UP,
+)
 import urllib3
 import requests
 from requests.adapters import HTTPAdapter
@@ -19,6 +25,10 @@ import numpy as np
 import pandas as pd
 import yfinance as yf
 import streamlit as st
+
+urllib3.disable_warnings(
+    urllib3.exceptions.InsecureRequestWarning
+)
 
 # ==========================================================
 # 0. 執行緒安全 HTTP 連線池（證交所專用關閉憑證驗證；富果保留標準 TLS 驗證）
@@ -75,7 +85,7 @@ def get_fugle_session() -> requests.Session:
 # 1. 網頁基本設定與策略常數（國泰證券 2.8 折精準費率）
 # ==========================================================
 st.set_page_config(
-    page_title="台股量化波段交易終端 v6.9 Pro",
+    page_title="台股量化波段交易終端 v7.0 Pro",
     page_icon="📈",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -316,6 +326,11 @@ DATA_FILE = "portfolio_data.json"
 HIST_CACHE_PREFIX = ".hist_base_cache_"
 
 
+def _get_universe_hash() -> str:
+    joined = ",".join(sorted(STOCK_UNIVERSE.keys()))
+    return hashlib.md5(joined.encode("utf-8")).hexdigest()[:8]
+
+
 # ==========================================================
 # 2. 機構級量化交易終端 UI 樣式引擎（含頂部防裁切留白）
 # ==========================================================
@@ -455,8 +470,67 @@ def render_stage_header(title: str, tag: str = ""):
 
 
 # ==========================================================
-# 3. 股票名稱解析、K線型態判讀與國泰證券稅費核算模組
+# 3. 台股跳動單位對齊、股名解析、K線判讀與國泰證券稅費核算模組
 # ==========================================================
+def round_tw_tick(
+    price: float, mode: str = "nearest"
+) -> float:
+    """依台股證交所／櫃買中心升降單位（Tick Size）精準對齊價格"""
+    if price <= 0 or math.isnan(price):
+        return 0.0
+    if price < 10:
+        tick = "0.01"
+    elif price < 50:
+        tick = "0.05"
+    elif price < 100:
+        tick = "0.1"
+    elif price < 500:
+        tick = "0.5"
+    elif price < 1000:
+        tick = "1.0"
+    else:
+        tick = "5.0"
+
+    d_px = Decimal(str(price))
+    d_tk = Decimal(tick)
+    rounding_map = {
+        "floor": ROUND_FLOOR,
+        "ceil": ROUND_CEILING,
+        "nearest": ROUND_HALF_UP,
+    }
+    mode_sel = rounding_map.get(mode, ROUND_HALF_UP)
+    aligned = (
+        d_px / d_tk
+    ).to_integral_value(rounding=mode_sel) * d_tk
+    return float(aligned)
+
+
+def align_tw_tick_array(
+    prices: np.ndarray, mode: str = "floor"
+) -> np.ndarray:
+    """向量化對齊台股升降單位陣列"""
+    arr = np.asarray(prices, dtype=np.float64)
+    ticks = np.select(
+        [
+            arr < 10.0,
+            arr < 50.0,
+            arr < 100.0,
+            arr < 500.0,
+            arr < 1000.0,
+        ],
+        [0.01, 0.05, 0.1, 0.5, 1.0],
+        default=5.0,
+    )
+    scaled = arr / ticks
+    if mode == "floor":
+        aligned = np.floor(scaled + 1e-9) * ticks
+    elif mode == "ceil":
+        aligned = np.ceil(scaled - 1e-9) * ticks
+    else:
+        aligned = np.round(scaled) * ticks
+    return np.round(aligned, 2)
+
+
 def strip_suffix(code: str) -> str:
     return re.sub(r"\.TWO?$", "", str(code).strip())
 
@@ -577,7 +651,8 @@ def calc_exact_breakeven(
     denom = shares * (
         1.0 - CONFIG["fee_rate"] - tax_rate
     )
-    return round((cost + 2) / denom, 2)
+    raw_be = (cost + 2) / denom
+    return round_tw_tick(raw_be, mode="ceil")
 
 
 # ==========================================================
@@ -844,38 +919,34 @@ def _fetch_one_twse_taiex_month(m_tag: str) -> list:
         "https://www.twse.com.tw/rwd/zh/afterTrading/"
         f"MI_5MINS_HIST?date={m_tag}&response=json"
     )
-    with warnings.catch_warnings():
-        warnings.simplefilter(
-            "ignore", urllib3.exceptions.InsecureRequestWarning
+    try:
+        resp = get_twse_session().get(
+            url, headers=headers, timeout=5
         )
-        try:
-            resp = get_twse_session().get(
-                url, headers=headers, timeout=5
-            )
-            if resp.status_code != 200:
-                return rows
-            payload = resp.json()
-            if payload.get("stat") != "OK":
-                return rows
-            for item in payload.get("data", []):
-                if len(item) < 5:
-                    continue
-                dt = _parse_roc_date(item[0])
-                o = _parse_num(item[1])
-                h = _parse_num(item[2])
-                l = _parse_num(item[3])
-                c = _parse_num(item[4])
-                if dt and o and h and l and c:
-                    rows.append({
-                        "Date": dt,
-                        "Open": o,
-                        "High": h,
-                        "Low": l,
-                        "Close": c,
-                        "Volume": 0.0,
-                    })
-        except Exception:
-            pass
+        if resp.status_code != 200:
+            return rows
+        payload = resp.json()
+        if payload.get("stat") != "OK":
+            return rows
+        for item in payload.get("data", []):
+            if len(item) < 5:
+                continue
+            dt = _parse_roc_date(item[0])
+            o = _parse_num(item[1])
+            h = _parse_num(item[2])
+            l = _parse_num(item[3])
+            c = _parse_num(item[4])
+            if dt and o and h and l and c:
+                rows.append({
+                    "Date": dt,
+                    "Open": o,
+                    "High": h,
+                    "Low": l,
+                    "Close": c,
+                    "Volume": 0.0,
+                })
+    except Exception:
+        pass
     return rows
 
 
@@ -891,39 +962,35 @@ def _fetch_one_twse_stock_month(
         "https://www.twse.com.tw/rwd/zh/afterTrading/"
         f"STOCK_DAY?date={m_tag}&stockNo={stock_no}&response=json"
     )
-    with warnings.catch_warnings():
-        warnings.simplefilter(
-            "ignore", urllib3.exceptions.InsecureRequestWarning
+    try:
+        resp = get_twse_session().get(
+            url, headers=headers, timeout=5
         )
-        try:
-            resp = get_twse_session().get(
-                url, headers=headers, timeout=5
-            )
-            if resp.status_code != 200:
-                return rows
-            payload = resp.json()
-            if payload.get("stat") != "OK":
-                return rows
-            for item in payload.get("data", []):
-                if len(item) < 7:
-                    continue
-                dt = _parse_roc_date(item[0])
-                vol = _parse_num(item[1]) or 0.0
-                o = _parse_num(item[3])
-                h = _parse_num(item[4])
-                l = _parse_num(item[5])
-                c = _parse_num(item[6])
-                if dt and o and h and l and c:
-                    rows.append({
-                        "Date": dt,
-                        "Open": o,
-                        "High": h,
-                        "Low": l,
-                        "Close": c,
-                        "Volume": vol,
-                    })
-        except Exception:
-            pass
+        if resp.status_code != 200:
+            return rows
+        payload = resp.json()
+        if payload.get("stat") != "OK":
+            return rows
+        for item in payload.get("data", []):
+            if len(item) < 7:
+                continue
+            dt = _parse_roc_date(item[0])
+            vol = _parse_num(item[1]) or 0.0
+            o = _parse_num(item[3])
+            h = _parse_num(item[4])
+            l = _parse_num(item[5])
+            c = _parse_num(item[6])
+            if dt and o and h and l and c:
+                rows.append({
+                    "Date": dt,
+                    "Open": o,
+                    "High": h,
+                    "Low": l,
+                    "Close": c,
+                    "Volume": vol,
+                })
+    except Exception:
+        pass
     return rows
 
 
@@ -1052,12 +1119,15 @@ def clear_disk_hist_cache():
 
 @st.cache_data(ttl=14400, show_spinner=False)
 def fetch_historical_base_data():
-    """歷史日線基期引擎（分批防 Yahoo 429 限流 ＋ 並行指數抓取 ＋ 當日磁碟快照）"""
+    """歷史日線基期引擎（分批防 Yahoo 429 限流 ＋ 並行指數抓取 ＋ 雜湊指紋磁碟快照）"""
     tw_now = datetime.datetime.now(TW_TZ)
     today_tag = tw_now.strftime("%Y%m%d")
-    cache_path = f"{HIST_CACHE_PREFIX}{today_tag}.pkl"
+    u_hash = _get_universe_hash()
+    cache_path = (
+        f"{HIST_CACHE_PREFIX}{today_tag}_{u_hash}.pkl"
+    )
 
-    # 1. 優先讀取當日磁碟快取（完整度 >= 90% 即 0.1 秒秒開）
+    # 1. 優先讀取當日且符合目前觀察池指紋的磁碟快取（完整度 >= 90% 即 0.1 秒秒開）
     if os.path.exists(cache_path):
         try:
             with open(cache_path, "rb") as f:
@@ -1228,7 +1298,7 @@ def fetch_historical_base_data():
         hist_sync_time,
     )
 
-    # 4. 寫入當日磁碟快取並清理舊日快取
+    # 4. 寫入當日磁碟快取並清理舊快取
     try:
         for old_f in glob.glob(f"{HIST_CACHE_PREFIX}*.pkl"):
             if old_f != cache_path:
@@ -1247,8 +1317,8 @@ def fetch_historical_base_data():
     return result_pkg
 
 
-def _fetch_twse_mi_index_fallback(target_set: set) -> dict:
-    """證交所官網主力每日收盤行情表單 (MI_INDEX ALLBUT0999) 備援"""
+def _fetch_twse_mi_index_fallback() -> dict:
+    """證交所官網主力每日收盤行情表單 (MI_INDEX ALLBUT0999) 全市場備援"""
     part = {}
     headers = {
         "User-Agent": "Mozilla/5.0",
@@ -1321,7 +1391,7 @@ def _fetch_twse_mi_index_fallback(target_set: set) -> dict:
                 if len(row) <= i_close:
                     continue
                 code = str(row[i_code]).strip()
-                if code not in target_set:
+                if not code:
                     continue
                 c = _parse_num(row[i_close])
                 if not c or c <= 0:
@@ -1398,11 +1468,8 @@ def _fetch_twse_mi_index_fallback(target_set: set) -> dict:
 
 
 @st.cache_data(ttl=1800, show_spinner=False)
-def _fetch_official_eod_snapshot_long(
-    target_codes_tuple: tuple,
-) -> dict:
-    """證交所 OpenAPI ＋ 證交所 MI_INDEX 備援 ＋ 櫃買中心全市場收盤快照"""
-    target_set = set(target_codes_tuple)
+def _fetch_all_official_eod_raw() -> dict:
+    """無參數快取全市場證交所＋櫃買中心收盤快照（異動庫存時零網路重抓）"""
     eod_map = {}
     headers = {
         "User-Agent": "Mozilla/5.0",
@@ -1420,7 +1487,7 @@ def _fetch_official_eod_snapshot_long(
             if resp.status_code == 200:
                 for row in resp.json():
                     code = str(row.get("Code", "")).strip()
-                    if code not in target_set:
+                    if not code:
                         continue
                     dt = _parse_roc_date(
                         row.get("Date", "")
@@ -1482,11 +1549,8 @@ def _fetch_official_eod_snapshot_long(
         except Exception:
             pass
 
-        # 若 OpenAPI 逾時或回傳不足，立即啟用證交所官網 MI_INDEX 備援
-        if len(part) < 50:
-            mi_part = _fetch_twse_mi_index_fallback(
-                target_set
-            )
+        if len(part) < 500:
+            mi_part = _fetch_twse_mi_index_fallback()
             for k_m, v_m in mi_part.items():
                 if k_m not in part:
                     part[k_m] = v_m
@@ -1506,7 +1570,7 @@ def _fetch_official_eod_snapshot_long(
                 code = str(
                     row.get("SecuritiesCompanyCode", "")
                 ).strip()
-                if code not in target_set:
+                if not code:
                     continue
                 dt = _parse_roc_date(row.get("Date", ""))
                 c = _parse_num(row.get("Close"))
@@ -1548,32 +1612,35 @@ def _fetch_official_eod_snapshot_long(
             pass
         return part
 
-    with warnings.catch_warnings():
-        warnings.simplefilter(
-            "ignore", urllib3.exceptions.InsecureRequestWarning
-        )
-        with concurrent.futures.ThreadPoolExecutor(
-            max_workers=2
-        ) as ex:
-            f_tse = ex.submit(_fetch_twse_eod)
-            f_otc = ex.submit(_fetch_tpex_eod)
-            eod_map.update(f_tse.result())
-            eod_map.update(f_otc.result())
+    with concurrent.futures.ThreadPoolExecutor(
+        max_workers=2
+    ) as ex:
+        f_tse = ex.submit(_fetch_twse_eod)
+        f_otc = ex.submit(_fetch_tpex_eod)
+        eod_map.update(f_tse.result())
+        eod_map.update(f_otc.result())
 
     return eod_map
 
 
 @st.cache_data(ttl=25, show_spinner=False)
+def _fetch_all_official_eod_safe() -> dict:
+    """防不完整快取鎖死包裝器：全市場快取 30 分鐘，異常不完整僅緩衝 25 秒即自動重試"""
+    res = _fetch_all_official_eod_raw()
+    if len(res) < 1000:
+        _fetch_all_official_eod_raw.clear()
+    return res
+
+
 def fetch_official_eod_snapshot(
     target_codes_tuple: tuple,
 ) -> dict:
-    """防不完整快取鎖死包裝器：完整快照快取 30 分鐘，不完整結果僅緩衝 25 秒即自動重試"""
-    res = _fetch_official_eod_snapshot_long(
-        target_codes_tuple
-    )
-    if len(res) < 150:
-        _fetch_official_eod_snapshot_long.clear()
-    return res
+    """從無參數全市場收盤快取中記憶體過濾目標標的（耗時 < 0.1 ms）"""
+    target_set = set(target_codes_tuple)
+    all_eod = _fetch_all_official_eod_safe()
+    return {
+        k: v for k, v in all_eod.items() if k in target_set
+    }
 
 
 def fetch_taifex_txf_front_month() -> dict:
@@ -1620,106 +1687,102 @@ def fetch_taifex_txf_front_month() -> dict:
             return None
 
     sess = get_twse_session()
-    with warnings.catch_warnings():
-        warnings.simplefilter(
-            "ignore", urllib3.exceptions.InsecureRequestWarning
-        )
-        for m_type, session_label in session_order:
-            payload = {
-                "MarketType": m_type,
-                "SymbolType": "F",
-                "KindID": "1",
-                "CID": "TXF",
-                "ExpireMonth": "",
-                "RowSize": "全部",
-                "PageNo": "",
-                "SortColumn": "",
-                "AscDesc": "A",
-            }
-            try:
-                resp = sess.post(
-                    url,
-                    json=payload,
-                    headers=headers,
-                    timeout=3.5,
-                )
-                if resp.status_code != 200:
-                    continue
-                data = resp.json()
-                quotes = data.get("RtData", {}).get(
-                    "QuoteList", []
-                )
-
-                for q in quotes:
-                    sym_id = str(
-                        q.get("SymbolID", "")
-                    ).strip()
-                    disp_name = str(
-                        q.get("DispCName", "")
-                    ).strip()
-
-                    if (
-                        not sym_id.startswith("TXF")
-                        or sym_id.endswith("-S")
-                        or "/" in sym_id
-                        or "現貨" in disp_name
-                    ):
-                        continue
-
-                    last_px = _p_txf_num(
-                        q.get("CLastPrice")
-                    )
-                    ref_px = _p_txf_num(
-                        q.get("CRefPrice")
-                    )
-                    diff_px = _p_txf_num(q.get("CDiff"))
-                    if (
-                        last_px is None
-                        and ref_px is not None
-                    ):
-                        last_px = ref_px
-                    if (
-                        diff_px is None
-                        and last_px is not None
-                        and ref_px is not None
-                    ):
-                        diff_px = last_px - ref_px
-
-                    if (
-                        last_px is not None
-                        and last_px > 0
-                    ):
-                        return {
-                            "name": (
-                                disp_name or "台指期近月"
-                            ),
-                            "session": session_label,
-                            "price": last_px,
-                            "diff": diff_px or 0.0,
-                            "high": (
-                                _p_txf_num(
-                                    q.get("CHighPrice")
-                                )
-                                or last_px
-                            ),
-                            "low": (
-                                _p_txf_num(
-                                    q.get("CLowPrice")
-                                )
-                                or last_px
-                            ),
-                            "vol": int(
-                                _p_txf_num(
-                                    q.get("CTotalVolume")
-                                )
-                                or 0
-                            ),
-                            "time": str(
-                                q.get("CTime", "")
-                            ).strip(),
-                        }
-            except Exception:
+    for m_type, session_label in session_order:
+        payload = {
+            "MarketType": m_type,
+            "SymbolType": "F",
+            "KindID": "1",
+            "CID": "TXF",
+            "ExpireMonth": "",
+            "RowSize": "全部",
+            "PageNo": "",
+            "SortColumn": "",
+            "AscDesc": "A",
+        }
+        try:
+            resp = sess.post(
+                url,
+                json=payload,
+                headers=headers,
+                timeout=3.5,
+            )
+            if resp.status_code != 200:
                 continue
+            data = resp.json()
+            quotes = data.get("RtData", {}).get(
+                "QuoteList", []
+            )
+
+            for q in quotes:
+                sym_id = str(
+                    q.get("SymbolID", "")
+                ).strip()
+                disp_name = str(
+                    q.get("DispCName", "")
+                ).strip()
+
+                if (
+                    not sym_id.startswith("TXF")
+                    or sym_id.endswith("-S")
+                    or "/" in sym_id
+                    or "現貨" in disp_name
+                ):
+                    continue
+
+                last_px = _p_txf_num(
+                    q.get("CLastPrice")
+                )
+                ref_px = _p_txf_num(
+                    q.get("CRefPrice")
+                )
+                diff_px = _p_txf_num(q.get("CDiff"))
+                if (
+                    last_px is None
+                    and ref_px is not None
+                ):
+                    last_px = ref_px
+                if (
+                    diff_px is None
+                    and last_px is not None
+                    and ref_px is not None
+                ):
+                    diff_px = last_px - ref_px
+
+                if (
+                    last_px is not None
+                    and last_px > 0
+                ):
+                    return {
+                        "name": (
+                            disp_name or "台指期近月"
+                        ),
+                        "session": session_label,
+                        "price": last_px,
+                        "diff": diff_px or 0.0,
+                        "high": (
+                            _p_txf_num(
+                                q.get("CHighPrice")
+                            )
+                            or last_px
+                        ),
+                        "low": (
+                            _p_txf_num(
+                                q.get("CLowPrice")
+                            )
+                            or last_px
+                        ),
+                        "vol": int(
+                            _p_txf_num(
+                                q.get("CTotalVolume")
+                            )
+                            or 0
+                        ),
+                        "time": str(
+                            q.get("CTime", "")
+                        ).strip(),
+                    }
+        except Exception:
+            continue
 
     return {}
 
@@ -1868,7 +1931,7 @@ def fetch_twse_realtime_quotes_parallel(
     extra_codes_tuple: tuple = (),
     index_only: bool = False,
 ) -> dict:
-    """證交所／櫃買中心 MIS 限流安全即時盤價（70檔/批 × 2執行緒錯峰 ＋ 漲跌停委買賣補齊）"""
+    """證交所／櫃買中心 MIS 單波全並行即時盤價（70檔/批 × 3執行緒微錯峰 ＋ 漲跌停委買賣補齊）"""
     if index_only:
         batches = ["tse_t00.tw"]
     else:
@@ -1910,97 +1973,92 @@ def fetch_twse_realtime_quotes_parallel(
     def _query_one_batch(idx_and_batch: tuple) -> dict:
         b_idx, batch_str = idx_and_batch
         if b_idx > 0:
-            time.sleep(0.15 * b_idx)
+            time.sleep(0.08 * b_idx)
         res = {}
         url = (
             "https://mis.twse.com.tw/stock/api/"
             f"getStockInfo.jsp?ex_ch={batch_str}&json=1&delay=0"
         )
         sess = get_twse_session()
-        with warnings.catch_warnings():
-            warnings.simplefilter(
-                "ignore",
-                urllib3.exceptions.InsecureRequestWarning,
+        try:
+            resp = sess.get(
+                url, headers=headers, timeout=4.5
             )
-            try:
-                resp = sess.get(
-                    url, headers=headers, timeout=4.5
+            if resp.status_code != 200:
+                return res
+            payload = resp.json()
+            for msg in payload.get("msgArray", []):
+                code = str(msg.get("c", "")).strip()
+                d_str = str(msg.get("d", "")).strip()
+                stock_name = str(
+                    msg.get("n", "")
+                ).strip()
+                if not code or len(d_str) != 8:
+                    continue
+
+                last_px = _p_px(msg.get("z"))
+                open_px = _p_px(msg.get("o"))
+                if last_px is None:
+                    bids = str(
+                        msg.get("b", "")
+                    ).split("_")
+                    asks = str(
+                        msg.get("a", "")
+                    ).split("_")
+                    last_px = (
+                        (_p_px(bids[0]) if bids else None)
+                        or (_p_px(asks[0]) if asks else None)
+                        or open_px
+                    )
+                if last_px is None:
+                    continue
+
+                open_px = open_px or last_px
+                high_px = _p_px(msg.get("h")) or last_px
+                low_px = _p_px(msg.get("l")) or last_px
+                raw_y = _p_px(msg.get("y"))
+                prev_y = raw_y or last_px
+
+                try:
+                    vol_lots = float(msg.get("v", 0))
+                except Exception:
+                    vol_lots = 0.0
+
+                dt_fmt = (
+                    f"{d_str[:4]}-{d_str[4:6]}-{d_str[6:8]}"
                 )
-                if resp.status_code != 200:
-                    return res
-                payload = resp.json()
-                for msg in payload.get("msgArray", []):
-                    code = str(msg.get("c", "")).strip()
-                    d_str = str(msg.get("d", "")).strip()
-                    stock_name = str(
-                        msg.get("n", "")
-                    ).strip()
-                    if not code or len(d_str) != 8:
-                        continue
-
-                    last_px = _p_px(msg.get("z"))
-                    open_px = _p_px(msg.get("o"))
-                    if last_px is None:
-                        bids = str(
-                            msg.get("b", "")
-                        ).split("_")
-                        asks = str(
-                            msg.get("a", "")
-                        ).split("_")
-                        last_px = (
-                            (_p_px(bids[0]) if bids else None)
-                            or (_p_px(asks[0]) if asks else None)
-                            or open_px
-                        )
-                    if last_px is None:
-                        continue
-
-                    open_px = open_px or last_px
-                    high_px = _p_px(msg.get("h")) or last_px
-                    low_px = _p_px(msg.get("l")) or last_px
-                    raw_y = _p_px(msg.get("y"))
-                    prev_y = raw_y or last_px
-
-                    try:
-                        vol_lots = float(msg.get("v", 0))
-                    except Exception:
-                        vol_lots = 0.0
-
-                    dt_fmt = (
-                        f"{d_str[:4]}-{d_str[4:6]}-{d_str[6:8]}"
-                    )
-                    k_code = (
-                        "^TWII"
+                k_code = (
+                    "^TWII"
+                    if code == "t00"
+                    else code
+                )
+                res[k_code] = {
+                    "name": stock_name,
+                    "date": dt_fmt,
+                    "time": str(msg.get("t", "")),
+                    "Open": open_px,
+                    "High": max(
+                        high_px, last_px, open_px
+                    ),
+                    "Low": min(
+                        low_px, last_px, open_px
+                    ),
+                    "Close": last_px,
+                    "Prev_Close": prev_y,
+                    "has_ref": (raw_y is not None),
+                    "Volume": (
+                        vol_lots
                         if code == "t00"
-                        else code
-                    )
-                    res[k_code] = {
-                        "name": stock_name,
-                        "date": dt_fmt,
-                        "time": str(msg.get("t", "")),
-                        "Open": open_px,
-                        "High": max(
-                            high_px, last_px, open_px
-                        ),
-                        "Low": min(
-                            low_px, last_px, open_px
-                        ),
-                        "Close": last_px,
-                        "Prev_Close": prev_y,
-                        "has_ref": (raw_y is not None),
-                        "Volume": (
-                            vol_lots
-                            if code == "t00"
-                            else vol_lots * 1000.0
-                        ),
-                    }
-            except Exception:
-                pass
+                        else vol_lots * 1000.0
+                    ),
+                }
+        except Exception:
+            pass
         return res
 
     live_map = {}
     with concurrent.futures.ThreadPoolExecutor(
-        max_workers=2
+        max_workers=3
     ) as executor:
         for partial_map in executor.map(
             _query_one_batch, enumerate(batches)
@@ -2271,7 +2329,7 @@ def scan_stage2_vectorized(
     max_pos_amt: float,
     cash_avail: int,
 ) -> tuple:
-    """NumPy 一維向量化極速掃描 200 檔五道濾網（耗時 < 2 ms）"""
+    """NumPy 一維向量化極速掃描 200 檔五道濾網（耗時 < 2 ms ＋ 台股升降單位對齊）"""
     n = len(vec["codes"])
     if n == 0:
         return [], [], [], [], []
@@ -2533,7 +2591,10 @@ def scan_stage2_vectorized(
     not_limit_move = (daily_chg > -0.095) & (
         daily_chg < 0.095
     )
-    init_stop = np.maximum(low_5d, ma20)
+    # 停損價依台股升降單位無條件捨去對齊（不墊高風險）
+    init_stop = align_tw_tick_array(
+        np.maximum(low_5d, ma20), mode="floor"
+    )
     stop_dist_pct = np.where(
         close_px > 0,
         (close_px - init_stop) / close_px,
@@ -2559,7 +2620,9 @@ def scan_stage2_vectorized(
         rows = []
         for idx_r in indices_arr:
             c_px = float(close_px[idx_r])
-            stp_px = float(init_stop[idx_r])
+            stp_px = round_tw_tick(
+                float(init_stop[idx_r]), mode="floor"
+            )
             rps = c_px - stp_px
             buf_risk = rps + (
                 c_px * CONFIG["tax_fee_buffer"]
@@ -2653,7 +2716,7 @@ def scan_stage2_vectorized(
                 "20日均量(張)": int(
                     vol_ma20[idx_r] // 1000
                 ),
-                "初始停損價": round(stp_px, 2),
+                "初始停損價": stp_px,
                 "停損距離(%)": round(
                     float(stop_dist_pct[idx_r]) * 100.0, 2
                 ),
@@ -2687,15 +2750,18 @@ def compute_initial_stop_for_holding(
     stock_df_map: dict,
     etf_df: pd.DataFrame,
 ) -> tuple:
-    """根據進場日期與買進價自動計算並回傳 (鎖定進場日字串, 初始停損價)"""
+    """根據進場日期與買進價自動計算並對齊台股跳動單位 (鎖定進場日字串, 初始停損價)"""
     if code == "0050" and not etf_df.empty:
-        low_e = float(etf_df.tail(15)["Low"].min())
+        low_e = round_tw_tick(
+            float(etf_df.tail(15)["Low"].min()),
+            mode="floor",
+        )
         dt_e = (
             entry_dt_str
             if entry_dt_str
             else etf_df.index[-1].strftime("%Y-%m-%d")
         )
-        return dt_e, round(low_e, 2)
+        return dt_e, low_e
 
     matched_t = next(
         (
@@ -2713,7 +2779,9 @@ def compute_initial_stop_for_holding(
                 "%Y-%m-%d"
             )
         )
-        return dt_fb, round(buy_p * 0.95, 2)
+        return dt_fb, round_tw_tick(
+            buy_p * 0.95, mode="floor"
+        )
 
     sdf = stock_df_map[matched_t]
     if "Low_5d" not in sdf.columns:
@@ -2750,9 +2818,11 @@ def compute_initial_stop_for_holding(
         float(entry_row["MA20"]),
     )
     if pd.isna(raw_stop) or raw_stop >= buy_p * 0.985:
-        init_stp = round(buy_p * 0.95, 2)
+        init_stp = round_tw_tick(
+            buy_p * 0.95, mode="floor"
+        )
     else:
-        init_stp = round(raw_stop, 2)
+        init_stp = round_tw_tick(raw_stop, mode="floor")
 
     final_dt_str = (
         entry_dt_str
@@ -2797,8 +2867,8 @@ if st.sidebar.button(
     clear_disk_hist_cache()
     fetch_historical_base_data.clear()
     fetch_realtime_quotes_cached.clear()
-    _fetch_official_eod_snapshot_long.clear()
-    fetch_official_eod_snapshot.clear()
+    _fetch_all_official_eod_raw.clear()
+    _fetch_all_official_eod_safe.clear()
     st.rerun()
 
 st.sidebar.markdown("---")
@@ -2828,6 +2898,9 @@ manual_held_sectors = st.sidebar.multiselect(
 has_holdings_init = (
     len(st.session_state["saved_holdings"]) > 0
 )
+if has_holdings_init:
+    st.session_state["sidebar_empty_acct_chk"] = False
+
 is_empty_account_chk = st.sidebar.checkbox(
     "帳戶完全空手（啟用 Stage 1 0050 偵測）",
     value=(not has_holdings_init),
@@ -3259,7 +3332,7 @@ def render_live_monitoring_fragment(
         st.markdown(
             f"""
             <div class="terminal-banner">
-                <div class="terminal-title">📈 台股雙段順勢波段量化終端 <span style="font-size:0.95rem; color:#38bdf8;">v6.9 Pro 極致效能版</span></div>
+                <div class="terminal-title">📈 台股雙段順勢波段量化終端 <span style="font-size:0.95rem; color:#38bdf8;">v7.0 Pro 極致效能版</span></div>
                 <div class="terminal-sub">
                     <span class="badge-pill {pill_cls}">{pill_txt}</span>
                     基準交易日：<b>{latest_dt}</b> ｜ 載入：<b>{len(stock_hist_dict)}/{TOTAL_UNIVERSE} 檔</b> ｜ 即時更新：<b>{fetch_time}</b>（基期 {hist_sync_time}）{auto_badge}{missing_txt}{ex_div_txt}
@@ -3280,8 +3353,8 @@ def render_live_monitoring_fragment(
             key="fast_refresh_btn",
         ):
             fetch_realtime_quotes_cached.clear()
-            _fetch_official_eod_snapshot_long.clear()
-            fetch_official_eod_snapshot.clear()
+            _fetch_all_official_eod_raw.clear()
+            _fetch_all_official_eod_safe.clear()
             st.rerun()
 
     if len(gap_fill_stocks) >= 5:
@@ -3364,8 +3437,9 @@ def render_live_monitoring_fragment(
             recent_taiex["Low"].iloc[min_pos]
         )
         wave_low_dt = recent_taiex.index[min_pos]
-        wave_low_etf = float(
-            etf_df.tail(15)["Low"].min()
+        wave_low_etf = round_tw_tick(
+            float(etf_df.tail(15)["Low"].min()),
+            mode="floor",
         )
 
         prior_hist = taiex.loc[:wave_low_dt].iloc[:-1]
@@ -3489,6 +3563,32 @@ def render_live_monitoring_fragment(
         f"🎯 第二階段（Stage 2）：{TOTAL_UNIVERSE} 檔主流標的五道濾網掃描",
         f"強制對齊大盤交易日 ({latest_dt}) ｜ 排序：近 20 日報酬率 (ROC_20)",
     )
+
+    today_str = datetime.datetime.now(TW_TZ).strftime(
+        "%Y-%m-%d"
+    )
+    opened_today = sorted(
+        list(
+            {
+                f"{h['代號']} {resolve_stock_name(h['代號'], live_map)}"
+                for h in st.session_state["saved_holdings"]
+                if str(h.get("進場日期", "")).strip()
+                == today_str
+            }
+            | {
+                f"{t['代號']} {resolve_stock_name(t['代號'], live_map)}"
+                for t in st.session_state["trade_history"]
+                if str(t.get("交易日期", "")).strip()
+                == today_str
+                and t.get("類別") == "買進"
+            }
+        )
+    )
+    if opened_today:
+        st.error(
+            f"🛑 **今日開倉額度已用罄（已進場：{', '.join(opened_today)}）**"
+            " ➔ 依交易紀律（每日限新開 1 倉），今日禁止再開第 2 倉！"
+        )
 
     if stale_stocks:
         st.warning(
@@ -3614,10 +3714,11 @@ def render_live_monitoring_fragment(
             er = etf_df.iloc[-1]
             curr_c = float(er["Close"])
             ma20_e = float(er["MA20"])
-            low_e = (
+            low_e = round_tw_tick(
                 locked_stp
                 if locked_stp > 0
-                else float(etf_df.tail(15)["Low"].min())
+                else float(etf_df.tail(15)["Low"].min()),
+                mode="floor",
             )
             s_det = calc_sell_detail(
                 "0050", curr_c, shares
@@ -3668,8 +3769,9 @@ def render_live_monitoring_fragment(
                 "稅後未實現損益": (
                     f"{net_pnl:+,} ({net_roi:+.2f}%)"
                 ),
-                "鎖定初始停損": round(low_e, 2),
+                "鎖定初始停損": low_e,
                 "含稅損益兩平價": exact_be,
+                "目前有效防守價": low_e,
                 "尾盤決策指令(13:15)": action,
             })
             continue
@@ -3683,10 +3785,11 @@ def render_live_monitoring_fragment(
             None,
         )
         if matched_t is None:
-            fb_stop = (
+            fb_stop = round_tw_tick(
                 locked_stp
                 if locked_stp > 0
-                else round(buy_p * 0.95, 2)
+                else buy_p * 0.95,
+                mode="floor",
             )
             live_c = (
                 float(live_map[raw_code]["Close"])
@@ -3722,6 +3825,7 @@ def render_live_monitoring_fragment(
                 ),
                 "鎖定初始停損": fb_stop,
                 "含稅損益兩平價": exact_be,
+                "目前有效防守價": fb_stop,
                 "尾盤決策指令(13:15)": (
                     "⚠️ 非觀察池標的（已抓即時市價），請核對均線"
                 ),
@@ -3747,7 +3851,9 @@ def render_live_monitoring_fragment(
         )
 
         if locked_stp > 0:
-            init_stp = round(locked_stp, 2)
+            init_stp = round_tw_tick(
+                locked_stp, mode="floor"
+            )
         else:
             _, init_stp = compute_initial_stop_for_holding(
                 raw_code,
@@ -3778,10 +3884,14 @@ def render_live_monitoring_fragment(
         max_r = (peak_p - buy_p) / rps if rps > 0 else 0.0
         be_price = max(
             exact_be,
-            round(buy_p * CONFIG["breakeven_buffer"], 2),
+            round_tw_tick(
+                buy_p * CONFIG["breakeven_buffer"],
+                mode="ceil",
+            ),
         )
 
         if not is_halved:
+            eff_defense = init_stp
             if curr_c < init_stp:
                 action = (
                     f"🚨 觸發鎖定停損（跌破 {init_stp:.2f}）："
@@ -3822,6 +3932,10 @@ def render_live_monitoring_fragment(
                 if max_r >= 2.0
                 else "10MA"
             )
+            eff_defense = max(
+                fl_px,
+                round_tw_tick(trail_ma, mode="floor"),
+            )
             if curr_c < fl_px:
                 action = (
                     f"🚨 觸及保本底線（{fl_px:.2f}）："
@@ -3848,14 +3962,39 @@ def render_live_monitoring_fragment(
             "稅後未實現損益": (
                 f"{net_pnl:+,} ({net_roi:+.2f}%)"
             ),
-            "鎖定初始停損": round(init_stp, 2),
+            "鎖定初始停損": init_stp,
             "含稅損益兩平價": be_price,
+            "目前有效防守價": eff_defense,
             "尾盤決策指令(13:15)": action,
         })
 
     if exit_results:
+        df_exit = pd.DataFrame(exit_results)
+
+        def _highlight_exit_row(row):
+            cmd = str(row.get("尾盤決策指令(13:15)", ""))
+            if "🚨" in cmd:
+                return [
+                    "background-color: rgba(239, 68, 68, 0.16)"
+                ] * len(row)
+            if "⚡" in cmd:
+                return [
+                    "background-color: rgba(245, 158, 11, 0.16)"
+                ] * len(row)
+            return [""] * len(row)
+
+        styled_exit = df_exit.style.apply(
+            _highlight_exit_row, axis=1
+        ).format(
+            {
+                "買進均價": "{:.2f}",
+                "鎖定初始停損": "{:.2f}",
+                "含稅損益兩平價": "{:.2f}",
+                "目前有效防守價": "{:.2f}",
+            }
+        )
         st.dataframe(
-            pd.DataFrame(exit_results),
+            styled_exit,
             width="stretch",
             hide_index=True,
             key="df_stage3_exit",
@@ -3874,7 +4013,13 @@ render_live_monitoring_fragment(
 # ==========================================================
 # 9. 互動編輯與帳本工作區（獨立於 10 秒自動輪詢外，確保打字輸入零中斷）
 # ==========================================================
-snap = st.session_state["live_snapshot"]
+snap = st.session_state.get("live_snapshot")
+if not snap:
+    st.warning(
+        "⚠️ 尚未取得即時行情快照，請點擊上方「⚡ 立即刷新報價」。"
+    )
+    st.stop()
+
 etf_df = snap["etf_df"]
 held_stock_dfs = snap["held_stock_dfs"]
 live_map = snap["live_map"]
@@ -3983,7 +4128,6 @@ with tab_hold:
             new_cost_map = {}
             entry_date_map = {}
             scaled_in_codes = []
-            on_demand_dfs = dict(held_stock_dfs)
 
             for _, hrow in edited_holdings.iterrows():
                 raw_v = hrow.get("代號")
@@ -4019,43 +4163,12 @@ with tab_hold:
 
                 if raw_code and buy_p > 0 and shares > 0:
                     if not in_dt or in_stp <= 0:
-                        if not any(
-                            strip_suffix(t) == raw_code
-                            for t in on_demand_dfs
-                        ):
-                            t_match = next(
-                                (
-                                    t
-                                    for t in stock_hist_dict
-                                    if strip_suffix(t)
-                                    == raw_code
-                                ),
-                                None,
-                            )
-                            if t_match:
-                                base_c = stock_hist_dict[
-                                    t_match
-                                ]
-                                if raw_code in live_map:
-                                    base_c, _, _ = (
-                                        merge_live_bar(
-                                            base_c,
-                                            live_map[
-                                                raw_code
-                                            ],
-                                            prev_trade_date,
-                                        )
-                                    )
-                                on_demand_dfs[t_match] = (
-                                    add_indicators(base_c)
-                                )
-
                         auto_dt, auto_stp = (
                             compute_initial_stop_for_holding(
                                 raw_code,
                                 buy_p,
                                 in_dt,
-                                on_demand_dfs,
+                                stock_hist_dict,
                                 etf_df,
                             )
                         )
@@ -4069,7 +4182,9 @@ with tab_hold:
                         "買進均價": round(buy_p, 2),
                         "目前持有股數": shares,
                         "進場日期": in_dt,
-                        "初始停損價": round(in_stp, 2),
+                        "初始停損價": round_tw_tick(
+                            in_stp, mode="floor"
+                        ),
                         "已減碼": in_hv,
                     })
                     new_qty_map[raw_code] = (
@@ -4195,6 +4310,10 @@ with tab_hold:
                     step=0.05,
                     format="%.2f",
                 )
+                raise_stop_on_partial = st.checkbox(
+                    "部分減碼後自動將鎖定停損上移至含稅保本價",
+                    value=True,
+                )
                 settle_btn = st.form_submit_button(
                     "✅ 確認賣出並入帳現金",
                     width="stretch",
@@ -4228,6 +4347,32 @@ with tab_hold:
                     if idx_h == sel_i:
                         rem = o_sh - int(sell_sh_in)
                         if rem > 0:
+                            old_stp = float(
+                                h_it.get("初始停損價", 0.0)
+                            )
+                            new_stp = old_stp
+                            if raise_stop_on_partial:
+                                rem_be = max(
+                                    calc_exact_breakeven(
+                                        c_sold, o_buy, rem
+                                    ),
+                                    round_tw_tick(
+                                        o_buy
+                                        * CONFIG[
+                                            "breakeven_buffer"
+                                        ],
+                                        mode="ceil",
+                                    ),
+                                )
+                                new_stp = max(
+                                    old_stp, rem_be
+                                )
+                                st.session_state[
+                                    "pending_toast"
+                                ] = (
+                                    f"🛡️ {c_sold}{s_nm} 已減碼剩餘 {rem} 股，"
+                                    f"鎖定停損已同步上移至保本價 {new_stp:.2f} 元！"
+                                )
                             upd_list.append({
                                 "代號": c_sold,
                                 "買進均價": o_buy,
@@ -4235,9 +4380,7 @@ with tab_hold:
                                 "進場日期": h_it.get(
                                     "進場日期", ""
                                 ),
-                                "初始停損價": h_it.get(
-                                    "初始停損價", 0.0
-                                ),
+                                "初始停損價": new_stp,
                                 "已減碼": True,
                             })
                     else:
