@@ -117,7 +117,14 @@ CONFIG = {
     "stock_tax_rate": 0.003,       # 一般個股證交稅 0.3%
     "etf_tax_rate": 0.001,         # ETF 證交稅 0.1%
     "risk_per_trade_pct": 0.0125,  # 單筆最大風險 1R = 1.25%
-    "max_pos_pct": 0.33,           # 單檔資金上限 33%
+    max_pos_limit = total_equity * CONFIG["max_pos_pct"]  # 帳戶總淨值 × 33%
+actual_buy_cap = min(max_pos_limit, cash_avail)       # 受限於剩餘可動用現金的實際上限
+
+# 在側邊欄或風控看板顯示時，補充實際可買上限提示：
+st.caption(
+    f"單檔上限 (總淨值33%)：**{max_pos_limit:,.0f} 元** ｜ "
+    f"目前現金實際可買上限：**{actual_buy_cap:,.0f} 元**"
+)
     "min_avg_vol_shares": 800000,  # 20日均量 >= 800張
     "max_bias_10ma": 0.06,         # 10MA 乖離 <= 6%
     "max_bias_60ma": 0.25,         # 60MA 乖離 <= 25%
