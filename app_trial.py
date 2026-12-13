@@ -4997,66 +4997,7 @@ else:
             if hist_list:
                 with st.expander("🗑️ 刪除誤記之單筆交易紀錄"):
                     del_opts = [
-                        f"#{i+1} | {r['交易日期']} | {r['類別']} | "
-                        f"{r['代號']} {r['名稱']} | {r['股數']}股 @ {r['成交價']}"
-                        for i, r in enumerate(hist_list)
-                    ]
-                    del_idx = st.selectbox(
-                        "選擇要刪除的紀錄",
-                        options=list(range(len(del_opts))),
-                        format_func=lambda i: del_opts[i],
-                        key="del_hist_idx",
-                    )
-                    if st.button("確認刪除此筆紀錄"):
-                        try:
-                            st.session_state[
-                                "trade_history"
-                            ].pop(del_idx)
-                            persist_state(
-                                st.session_state["saved_base_cash"],
-                                st.session_state["saved_holdings"],
-                                st.session_state["trade_history"],
-                            )
-                            st.rerun()
-                        except Exception as del_exc:
-                            record_bug_error("刪除歷史紀錄", del_exc)
-
-    # ----------------------------------------------------------
-    # 分頁三：策略風控與費率規格速查
-    # ----------------------------------------------------------
-    with tab_spec:
-        render_stage_header(
-            "📘 策略風控參數與國泰證券費率規格表",
-            "系統內建風控常數與每日 13:15 尾盤執行紀律",
-        )
-        sp_c1, sp_c2 = st.columns(2)
-        with sp_c1:
-            st.markdown("##### 🛡️ 資金風控與濾網參數")
-            st.table(
-                pd.DataFrame([
-                    {"參數項目": "單筆最大風險 (1R)", "系統設定值": "帳戶總淨值 × 1.25%"},
-                    {"參數項目": "單檔資金上限", "系統設定值": "帳戶總淨值 × 33.0%（最多約 3~4 檔）"},
-                    {"參數項目": "開倉與分散鐵律", "系統設定值": "每日限新開 1 倉 ＋ 同細分族群限持 1 檔"},
-                    {"參數項目": "20日均量流動性門檻", "系統設定值": ">= 800 張（800,000 股）"},
-                    {"參數項目": "均線乖離率上限", "系統設定值": "10MA 乖離 <= 6.0% ｜ 60MA 乖離 <= 25.0%"},
-                    {"參數項目": "初始停損距離區間", "系統設定值": "3.5% ～ 8.0%（進場時鎖定 max(5日低點, 20MA)）"},
-                ])
-            )
-        with sp_c2:
-            st.markdown("##### 💳 國泰證券 2.8 折交易稅費規格")
-            st.table(
-                pd.DataFrame([
-                    {"費用項目": "電子下單手續費率", "系統設定值": "0.1425% × 2.8 折（約 0.0399%，最低 1 元）"},
-                    {"費用項目": "一般個股證交稅", "系統設定值": "0.3%（賣出時無條件捨去至整數元）"},
-                    {"費用項目": "ETF 證交稅 (0050)", "系統設定值": "0.1%（賣出時無條件捨去至整數元）"},
-                    {"費用項目": "雙邊稅費風險緩衝", "系統設定值": "買進價 × 0.38%（預先納入 1R 股數計算）"},
-                    {"參數項目": "保本智慧單基準", "系統設定值": "max(含稅損益兩平價, 買進均價 × 1.005)"},
-                    {"費用項目": "Stage 1 0050 配置", "系統設定值": "標準 80%（停損距 > 5% 自動降載至 <= 48%）"},
-                ])
-            )
-
-
-# ==========================================================
+    # ==========================================================
 # 10. 渲染側邊欄「試用模擬沙盒 ＋ 🐛 Bug 抓蟲回報器」
 # ==========================================================
 if TRIAL_MODE:
@@ -5081,7 +5022,7 @@ if TRIAL_MODE:
                     stock_hist_dict, cur_live
                 )
                 st.session_state["saved_base_cash"] = d_cash
-                st.session_state["base_cash_widget"] = d_cash
+                st.session_state["_pending_base_cash"] = d_cash
                 st.session_state["saved_holdings"] = d_hold
                 st.session_state["trade_history"] = d_hist
                 st.session_state["editor_version"] += 1
@@ -5097,7 +5038,7 @@ if TRIAL_MODE:
                 key="trial_reset_demo_btn",
             ):
                 st.session_state["saved_base_cash"] = TRIAL_DEFAULT_CASH
-                st.session_state["base_cash_widget"] = TRIAL_DEFAULT_CASH
+                st.session_state["_pending_base_cash"] = TRIAL_DEFAULT_CASH
                 st.session_state["saved_holdings"] = []
                 st.session_state["trade_history"] = []
                 st.session_state["trial_error_logs"] = []
