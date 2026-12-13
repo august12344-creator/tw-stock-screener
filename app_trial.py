@@ -3506,8 +3506,7 @@ def render_live_monitoring_fragment(
             "quote_source": quote_source,
             "fetch_time": fetch_time,
         }
-
-        # 更新側邊欄動態指標
+      # 更新側邊欄動態指標
      with sidebar_metrics_box.container():
             c_s1, c_s2 = st.columns(2)
             c_s1.metric("可動用現金", f"{cash_avail:,}")
