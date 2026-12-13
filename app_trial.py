@@ -3535,10 +3535,10 @@ def render_live_monitoring_fragment(
             sec_str = "、".join(auto_held_sectors)
             st.warning(f"🔒 已持倉自動排除：{sec_str}")
 
-        latest_dt_ts = taiex.index[-1]
-        latest_dt = latest_dt_ts.strftime("%Y-%m-%d")
-        idx = taiex.iloc[-1]
-        live_tick_time = live_map.get("^TWII", {}).get(
+            latest_dt_ts = taiex.index[-1]
+            latest_dt = latest_dt_ts.strftime("%Y-%m-%d")
+            idx = taiex.iloc[-1]
+            live_tick_time = live_map.get("^TWII", {}).get(
             "time", ""
         )
         # 2. 執行 NumPy 一維向量化選股掃描（< 2 ms）
