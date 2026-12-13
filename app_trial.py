@@ -3508,7 +3508,7 @@ def render_live_monitoring_fragment(
         }
 
         # 更新側邊欄動態指標
-        with sidebar_metrics_box.container():
+     with sidebar_metrics_box.container():
             c_s1, c_s2 = st.columns(2)
             c_s1.metric("可動用現金", f"{cash_avail:,}")
             c_s2.metric("庫存淨現值", f"{calc_net_stock_val:,}")
@@ -3522,19 +3522,15 @@ def render_live_monitoring_fragment(
             c_r1, c_r2 = st.columns(2)
             c_r1.metric("單筆 1R (1.25%)", f"{risk_1r:,.0f}")
             c_r2.metric("單檔上限 (33%)", f"{max_pos_amt:,.0f}")
-
-        with sidebar_sector_lock_box.container():
-            if auto_held_sectors:
-                sec_str = "、".join(auto_held_sectors)
-                st.warning(f"🔒 已持倉自動排除：{sec_str}")
-
-        latest_dt_ts = taiex.index[-1]
-        latest_dt = latest_dt_ts.strftime("%Y-%m-%d")
-        idx = taiex.iloc[-1]
-        live_tick_time = live_map.get("^TWII", {}).get(
-            "time", ""
-        )
-
+            actual_buy_cap = min(max_pos_amt, cash_avail)
+            cap_note = (
+                "（受限於剩餘現金）"
+                if cash_avail < max_pos_amt
+                else "（現金可買滿 33%）"
+            )
+            st.caption(
+                f"💡 目前單檔實際可買上限：**{actual_buy_cap:,.0f} 元**{cap_note}"
+            )
         # 2. 執行 NumPy 一維向量化選股掃描（< 2 ms）
         (
             passed_rows,
