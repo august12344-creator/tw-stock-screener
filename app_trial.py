@@ -580,161 +580,122 @@ def record_bug_error(context_name: str, exc: Exception) -> None:
 
 
 def build_trial_demo_portfolio(
-    stock_hist_dict: dict, live_map: dict
+    stock_hist_dict: dict, live_map: dict = None
 ) -> tuple:
-    """根據當下真實市場行情動態生成合理的試用模擬庫存與歷史平倉帳本"""
-    tw_now = datetime.datetime.now(TW_TZ)
-    today_s = tw_now.strftime("%Y-%m-%d")
-    d_minus_12 = (tw_now - datetime.timedelta(days=12)).strftime("%Y-%m-%d")
-    d_minus_3 = (tw_now - datetime.timedelta(days=3)).strftime("%Y-%m-%d")
-    d_minus_20 = (tw_now - datetime.timedelta(days=20)).strftime("%Y-%m-%d")
-    d_minus_14 = (tw_now - datetime.timedelta(days=14)).strftime("%Y-%m-%d")
-    d_minus_10 = (tw_now - datetime.timedelta(days=10)).strftime("%Y-%m-%d")
-    d_minus_5 = (tw_now - datetime.timedelta(days=5)).strftime("%Y-%m-%d")
+    """從真實歷史 K 線擷取實際交易日與收盤價，建立 100% 擬真測試帳本"""
+    demo_cash = TRIAL_DEFAULT_CASH
+    holdings = []
+    history = []
 
-    demo_holdings = []
-
-    # 測試部位 1：2330 台積電（模擬已進場一段時間、測試 +1R 出場/保本規則與零股計算）
-    px_2330 = None
-    low_2330 = None
-    if "2330.TW" in stock_hist_dict and not stock_hist_dict["2330.TW"].empty:
-        df_2330 = stock_hist_dict["2330.TW"]
-        px_2330 = float(
-            live_map.get("2330", {}).get("Close")
-            or df_2330.iloc[-1]["Close"]
+    # 1. 台積電 (2330)：取 8 個交易日前的真實收盤價進場（已鎖停損、含零股）
+    df_2330 = stock_hist_dict.get("2330.TW")
+    if df_2330 is not None and len(df_2330) >= 15:
+        idx_1 = -8
+        dt_1 = df_2330.index[idx_1].strftime("%Y-%m-%d")
+        p_1 = round(float(df_2330["Close"].iloc[idx_1]), 2)
+        hi_1 = round(float(df_2330["High"].iloc[idx_1:].max()), 2)
+        if live_map and "2330" in live_map:
+            hi_1 = max(hi_1, float(live_map["2330"].get("high", hi_1)))
+        raw_stp_1 = max(
+            float(df_2330["Low"].iloc[idx_1 - 4 : idx_1 + 1].min()),
+            float(df_2330["Close"].iloc[idx_1 - 19 : idx_1 + 1].mean()),
         )
-        low_2330 = float(df_2330.tail(20)["Low"].min())
-    elif "2330" in live_map and live_map["2330"]["Close"] > 0:
-        px_2330 = float(live_map["2330"]["Close"])
-        low_2330 = px_2330 * 0.92
-
-    if px_2330 and px_2330 > 0:
-        buy_2330 = round_tw_tick(
-            min(low_2330 * 1.01, px_2330 * 0.93), mode="nearest"
+        stp_1 = (
+            round(p_1 * 0.95, 2)
+            if (pd.isna(raw_stp_1) or raw_stp_1 >= p_1 * 0.985)
+            else round(raw_stp_1, 2)
         )
-        stp_2330 = round_tw_tick(buy_2330 * 0.945, mode="floor")
-        demo_holdings.append({
+        sh_1 = max(10, int(115000 // p_1))
+        holdings.append({
             "代號": "2330",
-            "買進均價": buy_2330,
-            "目前持有股數": 120,
-            "進場日期": d_minus_12,
-            "初始停損價": stp_2330,
+            "名稱": "台積電",
+            "進場日期": dt_1,
+            "買進均價": p_1,
+            "持有股數": sh_1,
+            "初始停損價": stp_1,
             "已減碼": False,
+            "進場後最高價": hi_1,
         })
 
-    # 測試部位 2：2317 鴻海（模擬剛進場且初始停損填 0，測試自動帶入並鎖定初始停損）
-    px_2317 = None
-    if "2317.TW" in stock_hist_dict and not stock_hist_dict["2317.TW"].empty:
-        px_2317 = float(
-            live_map.get("2317", {}).get("Close")
-            or stock_hist_dict["2317.TW"].iloc[-1]["Close"]
-        )
-    elif "2317" in live_map and live_map["2317"]["Close"] > 0:
-        px_2317 = float(live_map["2317"]["Close"])
-
-    if px_2317 and px_2317 > 0:
-        buy_2317 = round_tw_tick(px_2317 * 0.99, mode="nearest")
-        demo_holdings.append({
+    # 2. 鴻海 (2317)：取 5 個交易日前真實收盤價，刻意將初始停損設為 0 測試自動補算
+    df_2317 = stock_hist_dict.get("2317.TW")
+    if df_2317 is not None and len(df_2317) >= 10:
+        idx_2 = -5
+        dt_2 = df_2317.index[idx_2].strftime("%Y-%m-%d")
+        p_2 = round(float(df_2317["Close"].iloc[idx_2]), 2)
+        hi_2 = round(float(df_2317["High"].iloc[idx_2:].max()), 2)
+        sh_2 = max(100, int(105000 // p_2))
+        holdings.append({
             "代號": "2317",
-            "買進均價": buy_2317,
-            "目前持有股數": 300,
-            "進場日期": d_minus_3,
+            "名稱": "鴻海",
+            "進場日期": dt_2,
+            "買進均價": p_2,
+            "持有股數": sh_2,
             "初始停損價": 0.0,
             "已減碼": False,
+            "進場後最高價": hi_2,
         })
 
-    # 測試部位 3：0056 元大高股息（非 200 檔觀察池標的，測試額外代號抓價與防守提示）
-    px_0056 = (
-        float(live_map["0056"]["Close"])
-        if "0056" in live_map and live_map["0056"]["Close"] > 0
-        else 36.50
-    )
-    demo_holdings.append({
-        "代號": "0056",
-        "買進均價": round_tw_tick(px_0056 * 0.985, mode="nearest"),
-        "目前持有股數": 1000,
-        "進場日期": d_minus_5,
-        "初始停損價": round_tw_tick(px_0056 * 0.94, mode="floor"),
-        "已減碼": False,
-    })
+    # 3. 聯發科 (2454)：取 10 個交易日前真實收盤價（模擬已減碼一半、啟動保本單）
+    df_2454 = stock_hist_dict.get("2454.TW")
+    if df_2454 is not None and len(df_2454) >= 15:
+        idx_3 = -10
+        dt_3 = df_2454.index[idx_3].strftime("%Y-%m-%d")
+        p_3 = round(float(df_2454["Close"].iloc[idx_3]), 2)
+        hi_3 = round(float(df_2454["High"].iloc[idx_3:].max()), 2)
+        stp_3 = round(p_3 * 0.94, 2)
+        sh_3 = max(10, int(95000 // p_3))
+        holdings.append({
+            "代號": "2454",
+            "名稱": "聯發科",
+            "進場日期": dt_3,
+            "買進均價": p_3,
+            "持有股數": sh_3,
+            "初始停損價": stp_3,
+            "已減碼": True,
+            "進場後最高價": hi_3,
+        })
 
-    # 模擬歷史買賣帳本（1 勝 1 負，方便測試 Stage 4 勝率、損益曲線與 CSV 匯出）
-    b1 = calc_buy_detail(140.0, 400)
-    s1 = calc_sell_detail("2382", 156.5, 400)
-    pnl1 = s1["net_proceeds"] - b1["total_cost"]
+    # 4. 歷史已平倉紀錄（同樣採用真實歷史收盤價與日期計算稅費）
+    if df_2330 is not None and len(df_2330) >= 22:
+        b_dt = df_2330.index[-20].strftime("%Y-%m-%d")
+        s_dt = df_2330.index[-13].strftime("%Y-%m-%d")
+        b_p = round(float(df_2330["Close"].iloc[-20]), 2)
+        s_p = round(float(df_2330["Close"].iloc[-13]), 2)
+        h_sh = 50
+        b_det = calc_buy_detail(b_p, h_sh)
+        s_det = calc_sell_detail("2330", s_p, h_sh)
+        realized = s_det["net_proceeds"] - b_det["total_cost"]
+        history.extend([
+            {
+                "交易日期": b_dt,
+                "類別": "買進",
+                "代號": "2330",
+                "名稱": "台積電",
+                "股數": h_sh,
+                "成交價": b_p,
+                "手續費": b_det["fee"],
+                "證交稅": 0,
+                "淨收付金額": -b_det["total_cost"],
+                "已實現損益": 0,
+                "備註": "模擬歷史建倉",
+            },
+            {
+                "交易日期": s_dt,
+                "類別": "賣出",
+                "代號": "2330",
+                "名稱": "台積電",
+                "股數": h_sh,
+                "成交價": s_p,
+                "手續費": s_det["fee"],
+                "證交稅": s_det["tax"],
+                "淨收付金額": s_det["net_proceeds"],
+                "已實現損益": realized,
+                "備註": "模擬歷史平倉結算",
+            },
+        ])
 
-    b2 = calc_buy_detail(85.0, 500)
-    s2 = calc_sell_detail("2603", 80.5, 500)
-    pnl2 = s2["net_proceeds"] - b2["total_cost"]
-
-    demo_history = [
-        {
-            "交易日期": d_minus_20,
-            "類別": "買進",
-            "代號": "2382",
-            "名稱": "廣達",
-            "成交價": 140.0,
-            "股數": 400,
-            "成交價金": b1["gross"],
-            "手續費": b1["fee"],
-            "證交稅": 0,
-            "收付淨額": -b1["total_cost"],
-            "買進成本": b1["total_cost"],
-            "稅後已實現損益": 0,
-            "報酬率(%)": 0.0,
-            "備註": "模擬測試買進紀錄 #1",
-        },
-        {
-            "交易日期": d_minus_14,
-            "類別": "賣出",
-            "代號": "2382",
-            "名稱": "廣達",
-            "成交價": 156.5,
-            "股數": 400,
-            "成交價金": s1["gross"],
-            "手續費": s1["fee"],
-            "證交稅": s1["tax"],
-            "收付淨額": s1["net_proceeds"],
-            "買進成本": b1["total_cost"],
-            "稅後已實現損益": pnl1,
-            "報酬率(%)": round(pnl1 / b1["total_cost"] * 100, 2),
-            "備註": "模擬獲利平倉結算 (買均 140.00)",
-        },
-        {
-            "交易日期": d_minus_10,
-            "類別": "買進",
-            "代號": "2603",
-            "名稱": "長榮",
-            "成交價": 85.0,
-            "股數": 500,
-            "成交價金": b2["gross"],
-            "手續費": b2["fee"],
-            "證交稅": 0,
-            "收付淨額": -b2["total_cost"],
-            "買進成本": b2["total_cost"],
-            "稅後已實現損益": 0,
-            "報酬率(%)": 0.0,
-            "備註": "模擬測試買進紀錄 #2",
-        },
-        {
-            "交易日期": d_minus_5,
-            "類別": "賣出",
-            "代號": "2603",
-            "名稱": "長榮",
-            "成交價": 80.5,
-            "股數": 500,
-            "成交價金": s2["gross"],
-            "手續費": s2["fee"],
-            "證交稅": s2["tax"],
-            "收付淨額": s2["net_proceeds"],
-            "買進成本": b2["total_cost"],
-            "稅後已實現損益": pnl2,
-            "報酬率(%)": round(pnl2 / b2["total_cost"] * 100, 2),
-            "備註": f"模擬停損平倉結算 ({today_s})",
-        },
-    ]
-
-    return TRIAL_DEFAULT_CASH, demo_holdings, demo_history
+    return demo_cash, holdings, history
 
 
 # ==========================================================
