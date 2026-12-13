@@ -3531,9 +3531,9 @@ def render_live_monitoring_fragment(
                 f"💡 目前單檔實際可買上限：**{actual_buy_cap:,.0f} 元**{cap_note}"
             )
             with sidebar_sector_lock_box.container():
-            if auto_held_sectors:
-            sec_str = "、".join(auto_held_sectors)
-            st.warning(f"🔒 已持倉自動排除：{sec_str}")
+                if auto_held_sectors:
+                sec_str = "、".join(auto_held_sectors)
+                st.warning(f"🔒 已持倉自動排除：{sec_str}")
 
             latest_dt_ts = taiex.index[-1]
             latest_dt = latest_dt_ts.strftime("%Y-%m-%d")
