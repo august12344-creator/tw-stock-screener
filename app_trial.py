@@ -3507,7 +3507,7 @@ def render_live_monitoring_fragment(
             "fetch_time": fetch_time,
         }
       # 更新側邊欄動態指標
-     with sidebar_metrics_box.container():
+with sidebar_metrics_box.container():
             c_s1, c_s2 = st.columns(2)
             c_s1.metric("可動用現金", f"{cash_avail:,}")
             c_s2.metric("庫存淨現值", f"{calc_net_stock_val:,}")
@@ -3517,6 +3517,7 @@ def render_live_monitoring_fragment(
                 delta=(
                     f"已實現 {total_realized_pnl:+,} ｜ 未實現 {calc_unrealized_net_pnl:+,}"
                 ),
+            )
             c_r1, c_r2 = st.columns(2)
             c_r1.metric("單筆 1R (1.25%)", f"{risk_1r:,.0f}")
             c_r2.metric("單檔上限 (33%)", f"{max_pos_amt:,.0f}")
