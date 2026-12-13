@@ -3507,7 +3507,7 @@ def render_live_monitoring_fragment(
             "fetch_time": fetch_time,
         }
       # 更新側邊欄動態指標
-      with sidebar_metrics_box.container():
+        with sidebar_metrics_box.container():
             c_s1, c_s2 = st.columns(2)
             c_s1.metric("可動用現金", f"{cash_avail:,}")
             c_s2.metric("庫存淨現值", f"{calc_net_stock_val:,}")
