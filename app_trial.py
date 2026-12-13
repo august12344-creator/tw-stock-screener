@@ -595,7 +595,10 @@ def build_trial_demo_portfolio(
         p_1 = round(float(df_2330["Close"].iloc[idx_1]), 2)
         hi_1 = round(float(df_2330["High"].iloc[idx_1:].max()), 2)
         if live_map and "2330" in live_map:
-            hi_1 = max(hi_1, float(live_map["2330"].get("high", hi_1)))
+            live_hi = live_map["2330"].get(
+                "High", live_map["2330"].get("high", hi_1)
+            )
+            hi_1 = max(hi_1, float(live_hi))
         raw_stp_1 = max(
             float(df_2330["Low"].iloc[idx_1 - 4 : idx_1 + 1].min()),
             float(df_2330["Close"].iloc[idx_1 - 19 : idx_1 + 1].mean()),
@@ -611,7 +614,7 @@ def build_trial_demo_portfolio(
             "名稱": "台積電",
             "進場日期": dt_1,
             "買進均價": p_1,
-            "持有股數": sh_1,
+            "目前持有股數": sh_1,
             "初始停損價": stp_1,
             "已減碼": False,
             "進場後最高價": hi_1,
@@ -630,7 +633,7 @@ def build_trial_demo_portfolio(
             "名稱": "鴻海",
             "進場日期": dt_2,
             "買進均價": p_2,
-            "持有股數": sh_2,
+            "目前持有股數": sh_2,
             "初始停損價": 0.0,
             "已減碼": False,
             "進場後最高價": hi_2,
@@ -650,13 +653,13 @@ def build_trial_demo_portfolio(
             "名稱": "聯發科",
             "進場日期": dt_3,
             "買進均價": p_3,
-            "持有股數": sh_3,
+            "目前持有股數": sh_3,
             "初始停損價": stp_3,
             "已減碼": True,
             "進場後最高價": hi_3,
         })
 
-    # 4. 歷史已平倉紀錄（同樣採用真實歷史收盤價與日期計算稅費）
+    # 4. 歷史已平倉紀錄（同樣採用真實歷史收盤價與日期計算稅費，對齊 Stage 4 帳本欄位）
     if df_2330 is not None and len(df_2330) >= 22:
         b_dt = df_2330.index[-20].strftime("%Y-%m-%d")
         s_dt = df_2330.index[-13].strftime("%Y-%m-%d")
@@ -666,18 +669,26 @@ def build_trial_demo_portfolio(
         b_det = calc_buy_detail(b_p, h_sh)
         s_det = calc_sell_detail("2330", s_p, h_sh)
         realized = s_det["net_proceeds"] - b_det["total_cost"]
+        r_roi = (
+            round((realized / b_det["total_cost"] * 100), 2)
+            if b_det["total_cost"] > 0
+            else 0.0
+        )
         history.extend([
             {
                 "交易日期": b_dt,
                 "類別": "買進",
                 "代號": "2330",
                 "名稱": "台積電",
-                "股數": h_sh,
                 "成交價": b_p,
+                "股數": h_sh,
+                "成交價金": b_det["gross"],
                 "手續費": b_det["fee"],
                 "證交稅": 0,
-                "淨收付金額": -b_det["total_cost"],
-                "已實現損益": 0,
+                "收付淨額": -b_det["total_cost"],
+                "買進成本": b_det["total_cost"],
+                "稅後已實現損益": 0,
+                "報酬率(%)": 0.0,
                 "備註": "模擬歷史建倉",
             },
             {
@@ -685,18 +696,20 @@ def build_trial_demo_portfolio(
                 "類別": "賣出",
                 "代號": "2330",
                 "名稱": "台積電",
-                "股數": h_sh,
                 "成交價": s_p,
+                "股數": h_sh,
+                "成交價金": s_det["gross"],
                 "手續費": s_det["fee"],
                 "證交稅": s_det["tax"],
-                "淨收付金額": s_det["net_proceeds"],
-                "已實現損益": realized,
+                "收付淨額": s_det["net_proceeds"],
+                "買進成本": b_det["total_cost"],
+                "稅後已實現損益": realized,
+                "報酬率(%)": r_roi,
                 "備註": "模擬歷史平倉結算",
             },
         ])
 
     return demo_cash, holdings, history
-
 
 # ==========================================================
 # 3. 台股跳動單位對齊、股名解析、K線判讀與國泰證券稅費核算模組
@@ -889,8 +902,28 @@ def calc_exact_breakeven(
 # ==========================================================
 def normalize_holding_record(raw_item: dict) -> dict:
     code = strip_suffix(raw_item.get("代號", ""))
-    price = float(raw_item.get("買進均價", 0.0))
-    sh = int(raw_item.get("目前持有股數", 0))
+    raw_price = raw_item.get("買進均價", 0.0)
+    try:
+        price = (
+            0.0
+            if pd.isna(raw_price)
+            else float(raw_price or 0.0)
+        )
+    except Exception:
+        price = 0.0
+
+    raw_sh = raw_item.get(
+        "目前持有股數", raw_item.get("持有股數", 0)
+    )
+    try:
+        sh = (
+            0
+            if pd.isna(raw_sh)
+            else int(float(raw_sh or 0))
+        )
+    except Exception:
+        sh = 0
+
     entry_dt = str(raw_item.get("進場日期", "")).strip()
     if entry_dt in ("None", "nan", "NaT"):
         entry_dt = ""
@@ -959,13 +992,15 @@ def persist_state(
         trade_history = st.session_state.get(
             "trade_history", []
         )
-    clean_h = [
-        normalize_holding_record(h)
-        for h in holdings
-        if h.get("代號")
-        and float(h.get("買進均價", 0)) > 0
-        and int(h.get("目前持有股數", 0)) > 0
-    ]
+    clean_h = []
+    for h in holdings:
+        norm = normalize_holding_record(h)
+        if (
+            norm["代號"]
+            and norm["買進均價"] > 0
+            and norm["目前持有股數"] > 0
+        ):
+            clean_h.append(norm)
     payload = {
         "base_cash": int(base_cash),
         "holdings": clean_h,
