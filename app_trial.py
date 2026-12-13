@@ -3518,7 +3518,6 @@ def render_live_monitoring_fragment(
                 delta=(
                     f"已實現 {total_realized_pnl:+,} ｜ 未實現 {calc_unrealized_net_pnl:+,}"
                 ),
-            )
             c_r1, c_r2 = st.columns(2)
             c_r1.metric("單筆 1R (1.25%)", f"{risk_1r:,.0f}")
             c_r2.metric("單檔上限 (33%)", f"{max_pos_amt:,.0f}")
