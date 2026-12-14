@@ -1217,16 +1217,16 @@ if not taiex_base.empty and stock_hist_dict:
 
 universe_vectors = precompute_universe_snapshot_vectors(stock_hist_dict)
 # 4. 寫入當日磁碟快取並清理舊快取
-    try:
-        for old_f in glob.glob(f"{HIST_CACHE_PREFIX}*.pkl"):
-            if old_f != cache_path:
-                os.remove(old_f)
-        tmp_pkl = f"{cache_path}.tmp"
-        with open(tmp_pkl, "wb") as f:
-            pickle.dump(result_pkg, f, protocol=pickle.HIGHEST_PROTOCOL)
-        os.replace(tmp_pkl, cache_path)
-    except Exception:
-        pass
+try:
+    for old_f in glob.glob(f"{HIST_CACHE_PREFIX}*.pkl"):
+        if old_f != cache_path:
+            os.remove(old_f)
+    tmp_pkl = f"{cache_path}.tmp"
+    with open(tmp_pkl, "wb") as f:
+        pickle.dump(result_pkg, f, protocol=pickle.HIGHEST_PROTOCOL)
+    os.replace(tmp_pkl, cache_path)
+except Exception:
+    pass
 
     return result_pkg
 
