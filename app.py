@@ -2005,7 +2005,7 @@ def scan_stage2_vectorized(
     max_pos_amt: float,
     cash_avail: int,
 ) -> tuple:
-    """NumPy 一維向量化極速掃描 200 檔五道濾網（耗時 < 2 ms ＋ 台股升降單位對齊）"""
+    """NumPy 一維向量化極速掃描 200 檔五道濾網（耗時 < 2 ms ＋ 台股升降單位對齊 ＋ 準候選觀察池）"""
     n = len(vec["codes"])
     if n == 0:
         return [], [], [], [], []
@@ -2068,6 +2068,7 @@ def scan_stage2_vectorized(
     bias_10 = np.where(ma10 > 0, (close_arr - ma10) / ma10, 999.0)
     bias_60 = np.where(ma60 > 0, (close_arr - ma60) / ma60, 999.0)
 
+    # 核心前置四條件：均量 >= 800張 ＋ 站穩四線多頭(含 5MA > 10MA) ＋ 月線上揚 ＋ 乖離合格
     cond_trend = (
         (avg_vol20 >= CONFIG["min_avg_vol_shares"])
         & (close_arr > ma5)
@@ -2084,14 +2085,17 @@ def scan_stage2_vectorized(
     aligned_stop = align_tw_tick_array(raw_stop, mode="floor")
     stop_dist = np.where(close_arr > 0, (close_arr - aligned_stop) / close_arr, 0.0)
 
-    cond_black_k = (close_arr < open_arr) & (chg_pct < 9.5) & (chg_pct > -9.5)
+    is_black_k = close_arr < open_arr
+    cond_black_k = is_black_k & (chg_pct < 9.5) & (chg_pct > -9.5)
     cond_stop_ok = (stop_dist >= CONFIG["min_stop_pct"]) & (
         stop_dist <= CONFIG["max_stop_pct"]
     )
     cond_pass = cond_trend & cond_black_k & cond_stop_ok
+    cond_watch = cond_trend & (~cond_pass)
 
-    passed_rows, watch_rows = [], []
+    passed_entries, watch_entries = [], []
     stale_set = set(stale_stocks)
+    held_sec_set = set(held_sectors)
     kw_lower = kw_filter.lower()
 
     for i in np.where(cond_trend)[0]:
@@ -2104,7 +2108,7 @@ def scan_stage2_vectorized(
             continue
         if sec_filter != "全部族群" and sec != sec_filter:
             continue
-        is_sec_locked = sec in held_sectors
+        is_sec_locked = sec in held_sec_set
         if only_open_sec and is_sec_locked:
             continue
 
@@ -2130,34 +2134,75 @@ def scan_stage2_vectorized(
             c_px,
             float(ref_prev_arr[i]),
         )
-        sec_status = "🔒同族群已持倉" if is_sec_locked else "✅可開倉"
-
-        row_dict = {
-            "代號": c,
-            "名稱": nm,
-            "細分族群": sec,
-            "族群額度": sec_status,
-            "K線型態": k_desc,
-            "最新成交價": round(c_px, 2),
-            "漲跌幅(%)": round(float(chg_pct[i]), 2),
-            "20日報酬(%)": round(float(roc20[i]), 2),
-            "10MA乖離(%)": round(float(bias_10[i]) * 100, 2),
-            "60MA乖離(%)": round(float(bias_60[i]) * 100, 2),
-            "20日均量(張)": int(avg_vol20[i] // 1000),
-            "初始停損價": stp_px,
-            "停損距離(%)": round(float(stop_dist[i]) * 100, 2),
-            "建議股數": sug_shares,
-            "預估手續費": buy_info["fee"],
-            "含費總扣款": buy_info["total_cost"],
-        }
+        chg_v = float(chg_pct[i])
+        s_dist = float(stop_dist[i])
+        roc20_v = float(roc20[i])
 
         if cond_pass[i]:
-            passed_rows.append(row_dict)
-        else:
-            watch_rows.append(row_dict)
+            passed_entries.append((
+                is_sec_locked,
+                -roc20_v,
+                {
+                    "代號": c,
+                    "名稱": nm,
+                    "細分族群": sec,
+                    "族群額度": "🔒同族群已持倉" if is_sec_locked else "✅可開倉",
+                    "K線型態": k_desc,
+                    "最新成交價": round(c_px, 2),
+                    "漲跌幅(%)": round(chg_v, 2),
+                    "20日報酬(%)": round(roc20_v, 2),
+                    "10MA乖離(%)": round(float(bias_10[i]) * 100, 2),
+                    "60MA乖離(%)": round(float(bias_60[i]) * 100, 2),
+                    "20日均量(張)": int(avg_vol20[i] // 1000),
+                    "初始停損價": stp_px,
+                    "停損距離(%)": round(s_dist * 100, 2),
+                    "建議股數": sug_shares,
+                    "預估手續費": buy_info["fee"],
+                    "含費總扣款": buy_info["total_cost"],
+                },
+            ))
+        elif cond_watch[i]:
+            reasons = []
+            if chg_v >= 9.5:
+                reasons.append("漲停鎖死(禁追)")
+            elif chg_v <= -9.5:
+                reasons.append("跌停鎖死")
+            elif not bool(is_black_k[i]):
+                reasons.append("今日紅K/十字(等回檔黑K)")
+
+            if s_dist < CONFIG["min_stop_pct"]:
+                reasons.append("停損距過窄(<3.5%)")
+            elif s_dist > CONFIG["max_stop_pct"]:
+                reasons.append("停損距過寬(>8.0%)")
+
+            watch_entries.append((
+                is_sec_locked,
+                -roc20_v,
+                {
+                    "代號": c,
+                    "名稱": nm,
+                    "細分族群": sec,
+                    "族群額度": "🔒同族群已持倉" if is_sec_locked else "👀準候選觀察",
+                    "K線型態": k_desc,
+                    "最新成交價": round(c_px, 2),
+                    "漲跌幅(%)": round(chg_v, 2),
+                    "20日報酬(%)": round(roc20_v, 2),
+                    "10MA乖離(%)": round(float(bias_10[i]) * 100, 2),
+                    "60MA乖離(%)": round(float(bias_60[i]) * 100, 2),
+                    "20日均量(張)": int(avg_vol20[i] // 1000),
+                    "初始停損價": stp_px,
+                    "停損距離(%)": round(s_dist * 100, 2),
+                    "未通過原因(待觀察條件)": " ＋ ".join(reasons) if reasons else "待確認",
+                    "建議股數": sug_shares,
+                    "預估手續費": buy_info["fee"],
+                    "含費總扣款": buy_info["total_cost"],
+                },
+            ))
+
+    passed_rows = [item[2] for item in sorted(passed_entries, key=lambda x: (x[0], x[1]))]
+    watch_rows = [item[2] for item in sorted(watch_entries, key=lambda x: (x[0], x[1]))]
 
     return passed_rows, watch_rows, stale_stocks, vec_ex_div_notes, gap_fill_stocks
-
 
 ### ==========================================================
 ### 6. 套用專業 CSS 與側邊欄控制面板（獨立於自動輪詢外防止中斷）
