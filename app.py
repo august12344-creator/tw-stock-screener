@@ -1228,7 +1228,7 @@ try:
 except Exception:
     pass
 
-    return result_pkg
+return result_pkg
 
 
 def _fetch_twse_mi_index_fallback() -> dict:
