@@ -2052,6 +2052,7 @@ def scan_stage2_vectorized(
     ma10 = (vec["ma10_sum9"] + close_arr) / 10.0
     ma20 = (vec["ma20_sum19"] + close_arr) / 20.0
     ma60 = (vec["ma60_sum59"] + close_arr) / 60.0
+    ma20_5d_ago = np.copy(vec["ma20_5d_ago"])
     avg_vol20 = (vec["vol_sum19"] + vol_arr) / 20.0
     low_5d = np.minimum(vec["low_4d"], low_arr)
     roc20 = np.where(
@@ -2059,16 +2060,60 @@ def scan_stage2_vectorized(
         (close_arr - vec["close_20d_ago"]) / vec["close_20d_ago"] * 100.0,
         0.0,
     )
+
+    # 與測試版對齊：依歷史日線最後日期判斷盤中追加或盤後覆寫，避免盤後重複計入今日收盤價
+    for i in range(n):
+        c = codes[i]
+        yf_sym = f"{c}.TW" if f"{c}.TW" in stock_hist_dict else f"{c}.TWO"
+        df_s = stock_hist_dict.get(yf_sym)
+        if df_s is not None and len(df_s) >= 62:
+            c_hist = df_s["Close"].to_numpy(dtype=np.float64)
+            l_hist = df_s["Low"].to_numpy(dtype=np.float64)
+            v_hist = df_s["Volume"].to_numpy(dtype=np.float64)
+            last_h_dt = pd.Timestamp(df_s.index[-1]).normalize()
+            q = live_map.get(c)
+            q_dt_norm = (
+                pd.to_datetime(q["date"]).normalize()
+                if (q and q.get("date"))
+                else last_h_dt
+            )
+
+            if q_dt_norm > last_h_dt:
+                c_ext = np.append(c_hist, close_arr[i])
+                l_ext = np.append(l_hist, low_arr[i])
+                v_ext = np.append(v_hist, vol_arr[i])
+            else:
+                c_ext = c_hist.copy()
+                l_ext = l_hist.copy()
+                v_ext = v_hist.copy()
+                if q and float(q.get("Close", 0)) > 0:
+                    c_ext[-1] = close_arr[i]
+                    l_ext[-1] = min(l_ext[-1], low_arr[i])
+                    if vol_arr[i] > 0:
+                        v_ext[-1] = vol_arr[i]
+
+            ma5[i] = float(np.mean(c_ext[-5:]))
+            ma10[i] = float(np.mean(c_ext[-10:]))
+            ma20[i] = float(np.mean(c_ext[-20:]))
+            ma20_5d_ago[i] = float(np.mean(c_ext[-25:-5]))
+            ma60[i] = float(np.mean(c_ext[-60:]))
+            low_5d[i] = float(np.min(l_ext[-5:]))
+            avg_vol20[i] = float(np.mean(v_ext[-20:]))
+            c20_ref = float(c_ext[-21]) if len(c_ext) >= 21 else float(c_ext[0])
+            roc20[i] = (
+                (close_arr[i] - c20_ref) / c20_ref * 100.0
+                if c20_ref > 0
+                else 0.0
+            )
+
     chg_pct = np.where(
         ref_prev_arr > 0,
         (close_arr - ref_prev_arr) / ref_prev_arr * 100.0,
         0.0,
     )
-
     bias_10 = np.where(ma10 > 0, (close_arr - ma10) / ma10, 999.0)
     bias_60 = np.where(ma60 > 0, (close_arr - ma60) / ma60, 999.0)
 
-    # 核心前置四條件：均量 >= 800張 ＋ 站穩四線多頭(含 5MA > 10MA) ＋ 月線上揚 ＋ 乖離合格
     cond_trend = (
         (avg_vol20 >= CONFIG["min_avg_vol_shares"])
         & (close_arr > ma5)
@@ -2076,9 +2121,10 @@ def scan_stage2_vectorized(
         & (close_arr > ma20)
         & (close_arr > ma60)
         & (ma5 > ma10)
-        & (ma20 > vec["ma20_5d_ago"])
+        & (ma20 > ma20_5d_ago)
         & (bias_10 <= CONFIG["max_bias_10ma"])
         & (bias_60 <= CONFIG["max_bias_60ma"])
+    )
     )
 
     raw_stop = np.maximum(low_5d, ma20)
