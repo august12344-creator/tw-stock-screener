@@ -155,112 +155,115 @@ STOCK_UNIVERSE = {
     "2886.TW": ("兆豐金", "金控"),
     "2884.TW": ("玉山金", "金控"),
     # ================= 擴充 100 檔（補足完整 200 檔觀察池） =================
-    "5347.TWO": ("世界", "半導體晶圓"),
-    "6770.TW": ("力積電", "半導體晶圓"),
     "6488.TWO": ("環球晶", "矽晶圓"),
     "5483.TWO": ("中美晶", "矽晶圓"),
-    "3532.TW": ("台勝科", "矽晶圓"),
     "6182.TWO": ("合晶", "矽晶圓"),
-    "8088.TWO": ("品安", "記憶體"),
-    "8271.TW": ("宇瞻", "記憶體"),
-    "3006.TW": ("晶豪科", "記憶體"),
-    "6147.TWO": ("頎邦", "封測"),
-    "3374.TWO": ("精材", "封測"),
-    "6515.TW": ("穎崴", "封測"),
-    "6640.TWO": ("均華", "半導體設備"),
-    "5443.TWO": ("均豪", "半導體設備"),
-    "3402.TWO": ("漢科", "半導體設備"),
-    "2404.TW": ("漢唐", "半導體設備"),
-    "6196.TW": ("帆宣", "半導體設備"),
-    "2467.TW": ("志聖", "半導體設備"),
-    "1717.TW": ("長興", "特用化學"),
-    "4755.TW": ("三福化", "特用化學"),
-    "1722.TW": ("台肥", "特用化學"),
-    "4763.TW": ("材料-KY", "特用化學"),
+    "3532.TW": ("台勝科", "矽晶圓"),
+    "3016.TW": ("嘉晶", "化合物半導體"),
+    "3707.TWO": ("漢磊", "化合物半導體"),
+    "3105.TWO": ("穩懋", "PA砷化鎵"),
+    "8086.TWO": ("宏捷科", "PA砷化鎵"),
+    "2455.TW": ("全新", "PA砷化鎵"),
     "3081.TWO": ("聯亞", "矽光子CPO"),
     "3163.TWO": ("波若威", "矽光子CPO"),
     "4908.TWO": ("前鼎", "矽光子CPO"),
-    "6451.TW": ("訊芯-KY", "矽光子CPO"),
-    "3234.TWO": ("光環", "矽光子CPO"),
-    "2455.TW": ("全新", "PA功率放大器"),
-    "3105.TWO": ("穩懋", "PA功率放大器"),
-    "8086.TWO": ("宏捷科", "PA功率放大器"),
-    "3529.TWO": ("力旺", "IP矽智財"),
-    "6643.TWO": ("M31", "IP矽智財"),
-    "6531.TW": ("愛普*", "IP矽智財"),
-    "3035.TW": ("智原", "IP矽智財"),
-    "6533.TW": ("晶心科", "IP矽智財"),
-    "2458.TW": ("義隆", "IC設計"),
-    "3545.TW": ("敦泰", "IC設計"),
-    "8016.TW": ("矽創", "IC設計"),
-    "4919.TW": ("新唐", "IC設計"),
-    "3227.TWO": ("原相", "IC設計"),
-    "6104.TWO": ("創惟", "IC設計"),
-    "5274.TWO": ("信驊", "IC設計"),
-    "4938.TW": ("和碩", "AI伺服器ODM"),
-    "2352.TW": ("佳世達", "PC品牌"),
-    "2353.TW": ("宏碁", "PC品牌"),
-    "2377.TW": ("微星", "PC品牌"),
-    "2395.TW": ("研華", "工業電腦IPC"),
-    "6414.TW": ("樺漢", "工業電腦IPC"),
-    "6166.TW": ("凌華", "工業電腦IPC"),
-    "8050.TWO": ("廣積", "工業電腦IPC"),
-    "3022.TW": ("威強電", "工業電腦IPC"),
-    "5284.TW": ("jpp-KY", "AI機構件"),
-    "8996.TW": ("高力", "散熱"),
-    "3013.TW": ("晟銘電", "伺服器機殼"),
-    "8210.TW": ("勤誠", "伺服器機殼"),
-    "6117.TW": ("迎廣", "伺服器機殼"),
-    "2059.TW": ("川湖", "伺服器導軌"),
-    "6805.TW": ("富世達", "軸承樞紐"),
-    "3376.TW": ("新日興", "軸承樞紐"),
-    "3548.TWO": ("兆利", "軸承樞紐"),
-    "6282.TW": ("康舒", "電源管理"),
-    "2420.TW": ("新巨", "電源管理"),
-    "6191.TW": ("精成科", "PCB硬板"),
-    "2355.TW": ("敬鵬", "PCB硬板"),
-    "2367.TW": ("燿華", "PCB硬板"),
-    "4927.TW": ("泰鼎-KY", "PCB硬板"),
-    "6213.TW": ("聯茂", "銅箔基板CCL"),
-    "2492.TW": ("華新科", "被動元件"),
-    "6173.TWO": ("信昌電", "被動元件"),
-    "2472.TW": ("立隆電", "被動元件"),
-    "3026.TW": ("禾伸堂", "被動元件"),
+    "6515.TW": ("穎崴", "半導體測試介面"),
+    "6223.TWO": ("旺矽", "半導體測試介面"),
+    "6683.TWO": ("雍智科技", "半導體測試介面"),
+    "6510.TWO": ("精測", "半導體測試介面"),
+    "1560.TW": ("中砂", "半導體耗材"),
+    "8028.TW": ("昇陽半導體", "半導體晶圓"),
+    "2404.TW": ("漢唐", "無塵室工程"),
+    "6196.TW": ("帆宣", "半導體設備"),
+    "6139.TW": ("亞翔", "無塵室工程"),
+    "5536.TWO": ("聖暉*", "無塵室工程"),
+    "6613.TWO": ("朋億*", "無塵室工程"),
+    "6691.TW": ("洋基工程", "無塵室工程"),
+    "5434.TW": ("崇越", "半導體通路材料"),
+    "3010.TW": ("華立", "半導體通路材料"),
+    "3702.TW": ("大聯大", "IC通路"),
+    "3036.TW": ("文曄", "IC通路"),
+    "8112.TW": ("至上", "IC通路"),
     "3211.TWO": ("順達", "BBU電池模組"),
     "6121.TWO": ("新普", "BBU電池模組"),
     "4931.TWO": ("新盛力", "BBU電池模組"),
-    "3504.TW": ("揚明光", "光學鏡頭"),
-    "3019.TW": ("亞光", "光學鏡頭"),
-    "6176.TW": ("瑞儀", "面板光電"),
-    "2393.TW": ("億光", "面板光電"),
-    "3704.TW": ("合勤控", "網通"),
-    "3380.TW": ("明泰", "網通"),
-    "5203.TW": ("訊連", "資訊軟體"),
-    "6112.TW": ("邁達特", "資訊軟體"),
+    "6781.TW": ("AES-KY", "BBU電池模組"),
+    "2059.TW": ("川湖", "AI伺服器機構"),
+    "8210.TW": ("勤誠", "AI伺服器機構"),
+    "3693.TW": ("營邦", "AI伺服器機構"),
+    "6117.TW": ("迎廣", "AI伺服器機構"),
+    "3013.TW": ("晟銘電", "AI伺服器機構"),
+    "2377.TW": ("微星", "PC與板卡"),
+    "3515.TW": ("華擎", "PC與板卡"),
+    "3005.TW": ("神基", "強固電腦"),
+    "2395.TW": ("研華", "工業電腦"),
+    "6414.TW": ("樺漢", "工業電腦"),
+    "8114.TW": ("振樺電", "工業電腦"),
+    "6166.TW": ("凌華", "工業電腦"),
+    "3088.TWO": ("艾訊", "工業電腦"),
+    "6206.TW": ("飛捷", "工業電腦"),
+    "2360.TW": ("致茂", "量測與自動化"),
+    "2474.TW": ("可成", "金屬機殼"),
+    "5264.TW": ("鎧勝-KY", "金屬機殼"),
+    "2354.TW": ("鴻準", "金屬機殼"),
+    "4938.TW": ("和碩", "電子代工"),
+    "2312.TW": ("金寶", "電子代工"),
+    "2328.TW": ("廣宇", "電子零組件"),
+    "2392.TW": ("正崴", "電子零組件"),
+    "2492.TW": ("華新科", "被動元件"),
+    "6173.TWO": ("信昌電", "被動元件"),
+    "2478.TW": ("大毅", "被動元件"),
+    "2428.TW": ("興勤", "被動元件"),
+    "3042.TW": ("晶技", "石英元件"),
+    "6271.TW": ("同欣電", "封測"),
+    "6789.TW": ("采鈺", "光學感測"),
+    "3374.TWO": ("精材", "封測"),
+    "3264.TWO": ("欣銓", "封測"),
+    "6257.TW": ("矽格", "封測"),
+    "3265.TWO": ("台星科", "封測"),
+    "2329.TW": ("華泰", "封測"),
+    "6548.TWO": ("長科*", "導線架"),
+    "2351.TW": ("順德", "導線架"),
+    "5285.TW": ("界霖", "導線架"),
     "1504.TW": ("東元", "重電能源"),
-    "6869.TW": ("雲豹能源", "綠能環保"),
-    "9958.TW": ("世紀鋼", "綠能環保"),
     "1605.TW": ("華新", "電線電纜"),
-    "1608.TW": ("華榮", "電線電纜"),
-    "1590.TW": ("亞德客-KY", "機器人自動化"),
-    "2374.TW": ("佳能", "機器人視覺"),
-    "3059.TW": ("華晶科", "機器人視覺"),
-    "2208.TW": ("台船", "航太軍工"),
-    "2645.TW": ("長榮航太", "航太軍工"),
-    "1301.TW": ("台塑", "塑化原物料"),
-    "1303.TW": ("南亞", "塑化原物料"),
+    "9958.TW": ("世紀鋼", "離岸風電"),
+    "3708.TW": ("上緯投控", "離岸風電"),
+    "6806.TW": ("森崴能源", "綠能環保"),
+    "6869.TW": ("雲豹能源", "綠能環保"),
+    "8926.TW": ("台汽電", "重電能源"),
+    "1301.TW": ("台塑", "塑化"),
+    "1303.TW": ("南亞", "塑化"),
+    "1326.TW": ("台化", "塑化"),
+    "6505.TW": ("台塑化", "塑化"),
     "2002.TW": ("中鋼", "鋼鐵"),
     "2014.TW": ("中鴻", "鋼鐵"),
-    "2542.TW": ("興富發", "營建地產"),
+    "2027.TW": ("大成鋼", "鋼鐵"),
+    "1101.TW": ("台泥", "水泥"),
+    "1102.TW": ("亞泥", "水泥"),
     "1216.TW": ("統一", "食品內需"),
     "2912.TW": ("統一超", "百貨零售"),
-    "6446.TW": ("藥華藥", "生技醫療"),
+    "2207.TW": ("和泰車", "汽車"),
+    "1319.TW": ("東陽", "汽車零組件"),
+    "1522.TW": ("堤維西", "汽車零組件"),
+    "9914.TW": ("美利達", "自行車"),
+    "9921.TW": ("巨大", "自行車"),
+    "1476.TW": ("儒鴻", "紡織成衣"),
+    "1477.TW": ("聚陽", "紡織成衣"),
+    "9904.TW": ("寶成", "製鞋"),
+    "9910.TW": ("豐泰", "製鞋"),
+    "2412.TW": ("中華電", "電信"),
+    "3045.TW": ("台灣大", "電信"),
+    "4904.TW": ("遠傳", "電信"),
 }
 
 TOTAL_UNIVERSE = len(STOCK_UNIVERSE)
+OTC_UNIVERSE_CODES = {
+    re.sub(r"\.TWO?$", "", k) for k in STOCK_UNIVERSE if k.endswith(".TWO")
+}
 ALL_SECTORS = sorted(list({v[1] for v in STOCK_UNIVERSE.values()}))
 DATA_FILE = "portfolio_data.json"
-HIST_CACHE_PREFIX = ".hist_base_cache_"
+HIST_CACHE_PREFIX = ".hist_base_cache_v71_"
 
 
 def _get_universe_hash() -> str:
@@ -643,7 +646,7 @@ def get_fugle_api_key() -> str:
 @st.cache_resource
 def get_twse_session() -> requests.Session:
     sess = requests.Session()
-    sess.verify = False  # 證交所官網專用關閉憑證驗證，避免 SSLError 靜默失敗
+    sess.verify = False  # 證交所／櫃買官網專用關閉憑證驗證，避免 SSLError 靜默失敗
     retries = Retry(
         total=2,
         backoff_factor=0.25,
@@ -686,6 +689,7 @@ def _parse_signed_change(val):
 
 
 def _parse_roc_date(roc_str: str):
+    """同時支援斜線民國年 (115/12/14)、7碼民國年 (1151214) 與 8碼西元年 (20261214)"""
     try:
         s = str(roc_str).strip()
         parts = s.split("/")
@@ -693,6 +697,11 @@ def _parse_roc_date(roc_str: str):
             y = int(parts[0]) + 1911
             m = int(parts[1])
             d = int(parts[2])
+            return pd.Timestamp(year=y, month=m, day=d)
+        if len(s) == 7 and s.isdigit():
+            y = int(s[:3]) + 1911
+            m = int(s[3:5])
+            d = int(s[5:7])
             return pd.Timestamp(year=y, month=m, day=d)
         if len(s) == 8 and s.isdigit():
             return pd.Timestamp(
@@ -972,20 +981,294 @@ def precompute_universe_snapshot_vectors(stock_hist_dict: dict) -> dict:
 
 
 def clear_disk_hist_cache():
-    for f in glob.glob(f"{HIST_CACHE_PREFIX}*.pkl"):
+    for f in glob.glob(".hist_base_cache_*.pkl"):
         try:
             os.remove(f)
         except Exception:
             pass
 
 
+def _fetch_twse_mi_index_fallback() -> dict:
+    """證交所官網主力每日收盤行情表單 (MI_INDEX ALLBUT0999) 全市場備援"""
+    part = {}
+    headers = {
+        "User-Agent": "Mozilla/5.0",
+        "Referer": "https://www.twse.com.tw/",
+    }
+    url = (
+        "https://www.twse.com.tw/rwd/zh/afterTrading/"
+        "MI_INDEX?response=json&type=ALLBUT0999"
+    )
+    try:
+        resp = get_twse_session().get(url, headers=headers, timeout=10)
+        if resp.status_code != 200:
+            return part
+        payload = resp.json()
+        if payload.get("stat") != "OK":
+            return part
+        dt = _parse_roc_date(payload.get("date", ""))
+        if not dt:
+            return part
+        dt_str = dt.strftime("%Y-%m-%d")
+
+        for tbl in payload.get("tables", []):
+            fields = tbl.get("fields", [])
+            if "證券代號" in fields and "收盤價" in fields:
+                idx_c = fields.index("證券代號")
+                idx_n = fields.index("證券名稱") if "證券名稱" in fields else -1
+                idx_v = fields.index("成交股數") if "成交股數" in fields else -1
+                idx_o = fields.index("開盤價") if "開盤價" in fields else -1
+                idx_h = fields.index("最高價") if "最高價" in fields else -1
+                idx_l = fields.index("最低價") if "最低價" in fields else -1
+                idx_cl = fields.index("收盤價")
+                idx_chg = fields.index("漲跌價差") if "漲跌價差" in fields else -1
+                idx_dir = fields.index("漲跌(+/-)") if "漲跌(+/-)" in fields else -1
+
+                for row in tbl.get("data", []):
+                    if len(row) <= idx_cl:
+                        continue
+                    code = str(row[idx_c]).strip()
+                    close_px = _parse_num(row[idx_cl])
+                    if not code or close_px is None:
+                        continue
+                    open_px = (_parse_num(row[idx_o]) if idx_o >= 0 else None) or close_px
+                    high_px = (_parse_num(row[idx_h]) if idx_h >= 0 else None) or close_px
+                    low_px = (_parse_num(row[idx_l]) if idx_l >= 0 else None) or close_px
+                    vol_sh = (_parse_num(row[idx_v]) if idx_v >= 0 else None) or 0.0
+
+                    prev_y = close_px
+                    has_ref = False
+                    if idx_chg >= 0:
+                        chg_v = _parse_signed_change(row[idx_chg])
+                        dir_s = str(row[idx_dir]) if idx_dir >= 0 else ""
+                        if chg_v is not None:
+                            if "-" in dir_s:
+                                chg_v = -abs(chg_v)
+                            elif "+" in dir_s:
+                                chg_v = abs(chg_v)
+                            prev_y = round(close_px - chg_v, 4)
+                            has_ref = True
+
+                    part[code] = {
+                        "name": str(row[idx_n]).strip() if idx_n >= 0 else "",
+                        "date": dt_str,
+                        "time": "13:30:00",
+                        "Open": open_px,
+                        "High": max(high_px, close_px, open_px),
+                        "Low": min(low_px, close_px, open_px),
+                        "Close": close_px,
+                        "Prev_Close": prev_y,
+                        "has_ref": has_ref,
+                        "Volume": vol_sh,
+                    }
+    except Exception:
+        pass
+    return part
+
+
+def _fetch_tpex_eod_quotes() -> dict:
+    """櫃買中心每日上櫃收盤行情三端點自動切換備援（徹底解決 41 檔 .TWO 落後）"""
+    part = {}
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        "Accept": "application/json, text/plain, */*",
+        "Referer": "https://www.tpex.org.tw/",
+    }
+    sess = get_twse_session()
+
+    # 端點 1：櫃買中心新版官網每日上櫃行情 JSON API
+    try:
+        r1 = sess.get(
+            "https://www.tpex.org.tw/www/zh-tw/afterTrading/otc?response=json",
+            headers=headers,
+            timeout=10,
+        )
+        if r1.status_code == 200:
+            p1 = r1.json()
+            top_dt = _parse_roc_date(p1.get("date", ""))
+            for tbl in p1.get("tables", []):
+                fields = [str(x).strip() for x in tbl.get("fields", [])]
+                idx_c = next((i for i, f in enumerate(fields) if "代號" in f), -1)
+                idx_cl = next((i for i, f in enumerate(fields) if "收盤" in f), -1)
+                if idx_c < 0 or idx_cl < 0:
+                    continue
+                idx_n = next((i for i, f in enumerate(fields) if "名稱" in f), -1)
+                idx_o = next((i for i, f in enumerate(fields) if "開盤" in f), -1)
+                idx_h = next((i for i, f in enumerate(fields) if "最高" in f), -1)
+                idx_l = next((i for i, f in enumerate(fields) if "最低" in f), -1)
+                idx_v = next((i for i, f in enumerate(fields) if "成交股數" in f), -1)
+                idx_chg = next((i for i, f in enumerate(fields) if "漲跌" in f), -1)
+                dt_tbl = _parse_roc_date(tbl.get("date", "")) or top_dt
+                if not dt_tbl:
+                    continue
+                dt_str = dt_tbl.strftime("%Y-%m-%d")
+
+                for row in tbl.get("data", []):
+                    if len(row) <= idx_cl:
+                        continue
+                    code = str(row[idx_c]).strip()
+                    close_px = _parse_num(row[idx_cl])
+                    if not code or close_px is None:
+                        continue
+                    open_px = (_parse_num(row[idx_o]) if idx_o >= 0 else None) or close_px
+                    high_px = (_parse_num(row[idx_h]) if idx_h >= 0 else None) or close_px
+                    low_px = (_parse_num(row[idx_l]) if idx_l >= 0 else None) or close_px
+                    vol_sh = (_parse_num(row[idx_v]) if idx_v >= 0 else None) or 0.0
+                    chg_v = _parse_signed_change(row[idx_chg]) if idx_chg >= 0 else None
+                    prev_y = round(close_px - chg_v, 4) if chg_v is not None else close_px
+                    part[code] = {
+                        "name": str(row[idx_n]).strip() if idx_n >= 0 else "",
+                        "date": dt_str,
+                        "time": "13:30:00",
+                        "Open": open_px,
+                        "High": max(high_px, close_px, open_px),
+                        "Low": min(low_px, close_px, open_px),
+                        "Close": close_px,
+                        "Prev_Close": prev_y,
+                        "has_ref": (chg_v is not None),
+                        "Volume": vol_sh,
+                    }
+    except Exception:
+        pass
+
+    if len(part) >= 500:
+        return part
+
+    # 端點 2：櫃買中心 OpenAPI v1
+    try:
+        r2 = sess.get(
+            "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_quotes",
+            headers=headers,
+            timeout=10,
+        )
+        if r2.status_code == 200:
+            rows = r2.json()
+            if isinstance(rows, list):
+                for item in rows:
+                    code = str(
+                        item.get("SecuritiesCompanyCode") or item.get("Code") or ""
+                    ).strip()
+                    dt = _parse_roc_date(item.get("Date", ""))
+                    close_px = _parse_num(item.get("Close") or item.get("ClosingPrice"))
+                    if not code or not dt or close_px is None:
+                        continue
+                    open_px = (
+                        _parse_num(item.get("Open") or item.get("OpeningPrice"))
+                        or close_px
+                    )
+                    high_px = (
+                        _parse_num(item.get("High") or item.get("HighestPrice"))
+                        or close_px
+                    )
+                    low_px = (
+                        _parse_num(item.get("Low") or item.get("LowestPrice"))
+                        or close_px
+                    )
+                    vol_sh = (
+                        _parse_num(item.get("TradingShares") or item.get("TradeVolume"))
+                        or 0.0
+                    )
+                    chg_v = _parse_signed_change(item.get("Change"))
+                    prev_y = round(close_px - chg_v, 4) if chg_v is not None else close_px
+                    part[code] = {
+                        "name": str(
+                            item.get("CompanyName") or item.get("Name") or ""
+                        ).strip(),
+                        "date": dt.strftime("%Y-%m-%d"),
+                        "time": "13:30:00",
+                        "Open": open_px,
+                        "High": max(high_px, close_px, open_px),
+                        "Low": min(low_px, close_px, open_px),
+                        "Close": close_px,
+                        "Prev_Close": prev_y,
+                        "has_ref": (chg_v is not None),
+                        "Volume": vol_sh,
+                    }
+    except Exception:
+        pass
+
+    if len(part) >= 500:
+        return part
+
+    # 端點 3：櫃買中心經典收盤行情 JSON 接口
+    try:
+        r3 = sess.get(
+            "https://www.tpex.org.tw/web/stock/aftertrading/otc_quotes_no1430/stk_wn1430_result.php?l=zh-tw&o=json",
+            headers=headers,
+            timeout=10,
+        )
+        if r3.status_code == 200:
+            p3 = r3.json()
+            dt3 = _parse_roc_date(p3.get("reportDate", ""))
+            if dt3:
+                dt_str = dt3.strftime("%Y-%m-%d")
+                for row in p3.get("aaData", []):
+                    if len(row) < 8:
+                        continue
+                    code = str(row[0]).strip()
+                    close_px = _parse_num(row[2])
+                    if not code or close_px is None:
+                        continue
+                    chg_v = _parse_signed_change(row[3])
+                    open_px = _parse_num(row[4]) or close_px
+                    high_px = _parse_num(row[5]) or close_px
+                    low_px = _parse_num(row[6]) or close_px
+                    vol_sh = _parse_num(row[7]) or 0.0
+                    prev_y = round(close_px - chg_v, 4) if chg_v is not None else close_px
+                    part[code] = {
+                        "name": str(row[1]).strip(),
+                        "date": dt_str,
+                        "time": "13:30:00",
+                        "Open": open_px,
+                        "High": max(high_px, close_px, open_px),
+                        "Low": min(low_px, close_px, open_px),
+                        "Close": close_px,
+                        "Prev_Close": prev_y,
+                        "has_ref": (chg_v is not None),
+                        "Volume": vol_sh,
+                    }
+    except Exception:
+        pass
+
+    return part
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def _fetch_all_official_eod_raw() -> dict:
+    """無參數快取全市場證交所＋櫃買中心收盤快照（異動庫存時零網路重抓）"""
+    eod_map = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
+        f_twse = ex.submit(_fetch_twse_mi_index_fallback)
+        f_tpex = ex.submit(_fetch_tpex_eod_quotes)
+        eod_map.update(f_twse.result())
+        eod_map.update(f_tpex.result())
+    return eod_map
+
+
+@st.cache_data(ttl=25, show_spinner=False)
+def _fetch_all_official_eod_safe() -> dict:
+    """防不完整快取鎖死包裝器：必須同時包含上市＋41檔上櫃達標才快取 30 分鐘"""
+    res = _fetch_all_official_eod_raw()
+    otc_hits = len(OTC_UNIVERSE_CODES & set(res.keys()))
+    if len(res) < 1500 or otc_hits < int(len(OTC_UNIVERSE_CODES) * 0.85):
+        _fetch_all_official_eod_raw.clear()
+    return res
+
+
+def fetch_official_eod_snapshot(target_codes_tuple: tuple) -> dict:
+    """從無參數全市場收盤快取中記憶體過濾目標標的（耗時 < 0.1 ms）"""
+    target_set = set(target_codes_tuple)
+    all_eod = _fetch_all_official_eod_safe()
+    return {k: v for k, v in all_eod.items() if k in target_set}
+
+
 @st.cache_data(ttl=14400, show_spinner=False)
 def fetch_historical_base_data():
-    """分批防限流下載 200 檔歷史 K 線 ＋ 四重加權指數歷史日線保底 ＋ 磁碟快照快取"""
+    """分批防限流下載 200 檔歷史 K 線 ＋ 上櫃官方收盤 T-1 補齊 ＋ 磁碟快照快取"""
     tw_now = datetime.datetime.now(TW_TZ)
     cache_path = f"{HIST_CACHE_PREFIX}{tw_now.strftime('%Y%m%d')}_{_get_universe_hash()}.pkl"
 
-    # 1. 優先讀取當日且符合目前觀察池指紋的磁碟快取（完整度 >= 90% 即秒開）
+    # 1. 優先讀取當日且無大面積落後之磁碟快取
     if os.path.exists(cache_path):
         try:
             with open(cache_path, "rb") as f:
@@ -996,7 +1279,14 @@ def fetch_historical_base_data():
                 and not cached_pkg[0].empty
                 and len(cached_pkg[2]) >= int(TOTAL_UNIVERSE * 0.9)
             ):
-                return cached_pkg
+                c_latest_td = cached_pkg[0].index[-1]
+                c_lag_cnt = sum(
+                    1
+                    for df_c in cached_pkg[2].values()
+                    if not df_c.empty and df_c.index[-1] < c_latest_td
+                )
+                if c_lag_cnt <= 5:
+                    return cached_pkg
         except Exception:
             pass
 
@@ -1069,7 +1359,6 @@ def fetch_historical_base_data():
     else:
         etf_twse = pd.DataFrame()
 
-    # 加權指數四重保底（證交所 MI_5MINS_HIST -> yf.download -> yf.Ticker.history -> 富果 IX0001 歷史日線）
     if len(taiex_twse) >= 60:
         taiex_base = taiex_twse
     else:
@@ -1160,7 +1449,7 @@ def fetch_historical_base_data():
             if idx_c + 25 < len(retry_tickers):
                 time.sleep(1.0)
 
-    # 3.2 修正上櫃(.TWO)歷史基期落後 1 交易日：以櫃買/證交所官方收盤真實 OHLCV 補齊 T-1
+    # 3.2 修正上櫃(.TWO)歷史基期落後 1 交易日：以櫃買/證交所三端點官方收盤真實 OHLCV 補齊
     if not taiex_base.empty and stock_hist_dict:
         latest_hist_td = taiex_base.index[-1]
         lagging_tickers = [
@@ -1214,7 +1503,7 @@ def fetch_historical_base_data():
 
     # 4. 寫入當日磁碟快取並清理舊快取
     try:
-        for old_f in glob.glob(f"{HIST_CACHE_PREFIX}*.pkl"):
+        for old_f in glob.glob(".hist_base_cache_*.pkl"):
             if old_f != cache_path:
                 os.remove(old_f)
         tmp_pkl = f"{cache_path}.tmp"
@@ -1225,157 +1514,6 @@ def fetch_historical_base_data():
         pass
 
     return result_pkg
-
-
-def _fetch_twse_mi_index_fallback() -> dict:
-    """證交所官網主力每日收盤行情表單 (MI_INDEX ALLBUT0999) 全市場備援"""
-    part = {}
-    headers = {
-        "User-Agent": "Mozilla/5.0",
-        "Referer": "https://www.twse.com.tw/",
-    }
-    url = (
-        "https://www.twse.com.tw/rwd/zh/afterTrading/"
-        "MI_INDEX?response=json&type=ALLBUT0999"
-    )
-    try:
-        resp = get_twse_session().get(url, headers=headers, timeout=10)
-        if resp.status_code != 200:
-            return part
-        payload = resp.json()
-        if payload.get("stat") != "OK":
-            return part
-        dt = _parse_roc_date(payload.get("date", ""))
-        if not dt:
-            return part
-        dt_str = dt.strftime("%Y-%m-%d")
-
-        for tbl in payload.get("tables", []):
-            fields = tbl.get("fields", [])
-            if "證券代號" in fields and "收盤價" in fields:
-                idx_c = fields.index("證券代號")
-                idx_n = fields.index("證券名稱") if "證券名稱" in fields else -1
-                idx_v = fields.index("成交股數") if "成交股數" in fields else -1
-                idx_o = fields.index("開盤價") if "開盤價" in fields else -1
-                idx_h = fields.index("最高價") if "最高價" in fields else -1
-                idx_l = fields.index("最低價") if "最低價" in fields else -1
-                idx_cl = fields.index("收盤價")
-                idx_chg = fields.index("漲跌價差") if "漲跌價差" in fields else -1
-                idx_dir = fields.index("漲跌(+/-)") if "漲跌(+/-)" in fields else -1
-
-                for row in tbl.get("data", []):
-                    if len(row) <= idx_cl:
-                        continue
-                    code = str(row[idx_c]).strip()
-                    close_px = _parse_num(row[idx_cl])
-                    if not code or close_px is None:
-                        continue
-                    open_px = (_parse_num(row[idx_o]) if idx_o >= 0 else None) or close_px
-                    high_px = (_parse_num(row[idx_h]) if idx_h >= 0 else None) or close_px
-                    low_px = (_parse_num(row[idx_l]) if idx_l >= 0 else None) or close_px
-                    vol_sh = (_parse_num(row[idx_v]) if idx_v >= 0 else None) or 0.0
-
-                    prev_y = close_px
-                    has_ref = False
-                    if idx_chg >= 0:
-                        chg_v = _parse_signed_change(row[idx_chg])
-                        dir_s = str(row[idx_dir]) if idx_dir >= 0 else ""
-                        if chg_v is not None:
-                            if "-" in dir_s:
-                                chg_v = -abs(chg_v)
-                            elif "+" in dir_s:
-                                chg_v = abs(chg_v)
-                            prev_y = round(close_px - chg_v, 4)
-                            has_ref = True
-
-                    part[code] = {
-                        "name": str(row[idx_n]).strip() if idx_n >= 0 else "",
-                        "date": dt_str,
-                        "time": "13:30:00",
-                        "Open": open_px,
-                        "High": max(high_px, close_px, open_px),
-                        "Low": min(low_px, close_px, open_px),
-                        "Close": close_px,
-                        "Prev_Close": prev_y,
-                        "has_ref": has_ref,
-                        "Volume": vol_sh,
-                    }
-    except Exception:
-        pass
-    return part
-
-
-def _fetch_tpex_eod_quotes() -> dict:
-    """櫃買中心每日上櫃股票收盤行情備援"""
-    part = {}
-    headers = {
-        "User-Agent": "Mozilla/5.0",
-        "Referer": "https://www.tpex.org.tw/",
-    }
-    url = "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_quotes"
-    try:
-        resp = get_twse_session().get(url, headers=headers, timeout=10)
-        if resp.status_code != 200:
-            return part
-        rows = resp.json()
-        if not isinstance(rows, list):
-            return part
-        for item in rows:
-            code = str(item.get("SecuritiesCompanyCode", "")).strip()
-            dt = _parse_roc_date(item.get("Date", ""))
-            close_px = _parse_num(item.get("Close"))
-            if not code or not dt or close_px is None:
-                continue
-            open_px = _parse_num(item.get("Open")) or close_px
-            high_px = _parse_num(item.get("High")) or close_px
-            low_px = _parse_num(item.get("Low")) or close_px
-            vol_sh = _parse_num(item.get("TradingShares")) or 0.0
-            chg_v = _parse_signed_change(item.get("Change"))
-            prev_y = round(close_px - chg_v, 4) if chg_v is not None else close_px
-
-            part[code] = {
-                "name": str(item.get("CompanyName", "")).strip(),
-                "date": dt.strftime("%Y-%m-%d"),
-                "time": "13:30:00",
-                "Open": open_px,
-                "High": max(high_px, close_px, open_px),
-                "Low": min(low_px, close_px, open_px),
-                "Close": close_px,
-                "Prev_Close": prev_y,
-                "has_ref": (chg_v is not None),
-                "Volume": vol_sh,
-            }
-    except Exception:
-        pass
-    return part
-
-
-@st.cache_data(ttl=1800, show_spinner=False)
-def _fetch_all_official_eod_raw() -> dict:
-    """無參數快取全市場證交所＋櫃買中心收盤快照（異動庫存時零網路重抓）"""
-    eod_map = {}
-    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
-        f_twse = ex.submit(_fetch_twse_mi_index_fallback)
-        f_tpex = ex.submit(_fetch_tpex_eod_quotes)
-        eod_map.update(f_twse.result())
-        eod_map.update(f_tpex.result())
-    return eod_map
-
-
-@st.cache_data(ttl=25, show_spinner=False)
-def _fetch_all_official_eod_safe() -> dict:
-    """防不完整快取鎖死包裝器：全市場快取 30 分鐘，異常不完整僅緩衝 25 秒即自動重試"""
-    res = _fetch_all_official_eod_raw()
-    if len(res) < 1000:
-        _fetch_all_official_eod_raw.clear()
-    return res
-
-
-def fetch_official_eod_snapshot(target_codes_tuple: tuple) -> dict:
-    """從無參數全市場收盤快取中記憶體過濾目標標的（耗時 < 0.1 ms）"""
-    target_set = set(target_codes_tuple)
-    all_eod = _fetch_all_official_eod_safe()
-    return {k: v for k, v in all_eod.items() if k in target_set}
 
 
 def fetch_taifex_txf_front_month() -> dict:
@@ -1480,7 +1618,11 @@ def _fetch_fugle_single_index(
         high_px = float(item.get("highPrice") or close_px)
         low_px = float(item.get("lowPrice") or close_px)
         raw_prev = item.get("previousClose") or item.get("referencePrice")
-        prev_y = float(raw_prev) if (raw_prev is not None and float(raw_prev) > 0) else close_px
+        prev_y = (
+            float(raw_prev)
+            if (raw_prev is not None and float(raw_prev) > 0)
+            else close_px
+        )
         dt_fmt = str(item.get("date") or fallback_dt).strip()
         return {
             "^TWII": {
@@ -1514,7 +1656,6 @@ def fetch_fugle_realtime_quotes(api_key: str, target_codes: set) -> dict:
         "X-API-KEY": api_key,
         "Accept": "application/json",
     }
-    # 不帶 type=ALLBUT0999，讓 TSE 同時回傳一般股、ETF 與 INDEX(IX0001)，減少 1 次並發請求
     endpoints = [
         (0, "https://api.fugle.tw/marketdata/v1.0/stock/snapshot/quotes/TSE"),
         (1, "https://api.fugle.tw/marketdata/v1.0/stock/snapshot/quotes/OTC"),
@@ -1530,7 +1671,7 @@ def fetch_fugle_realtime_quotes(api_key: str, target_codes: set) -> dict:
         nonlocal last_err_code
         idx, url = idx_and_url
         if idx > 0:
-            time.sleep(0.18 * idx)  # 微錯峰避免同毫秒觸發 429 併發限流
+            time.sleep(0.18 * idx)
 
         part = {}
         for attempt in range(2):
@@ -1561,7 +1702,6 @@ def fetch_fugle_realtime_quotes(api_key: str, target_codes: set) -> dict:
                     if raw_c is None:
                         raw_c = item.get("lastPrice")
                         is_trial_only = True
-                    # 盤前或漲跌停鎖死尚無成交時，降級取昨收/參考價，避免整檔被丟棄
                     if raw_c is None or float(raw_c) <= 0:
                         raw_c = item.get("previousClose") or item.get("referencePrice")
                         is_trial_only = True
@@ -1619,7 +1759,6 @@ def fetch_fugle_realtime_quotes(api_key: str, target_codes: set) -> dict:
         for partial in ex.map(_query_fugle_endpoint, endpoints):
             live_map.update(partial)
 
-    # 若 TSE 主快照未回傳加權指數，改用單點輕量端點補抓 IX0001
     if "^TWII" not in live_map:
         live_map.update(_fetch_fugle_single_index(api_key, sess, fallback_dt, fallback_tm))
 
@@ -1634,7 +1773,7 @@ def fetch_twse_realtime_quotes_parallel(
     extra_codes_tuple: tuple = (),
     index_only: bool = False,
 ) -> dict:
-    """證交所／櫃買中心 MIS 單波全並行即時盤價（70檔/批 × 3執行緒微錯峰 ＋ 漲跌停委買賣與指數空窗補齊）"""
+    """證交所／櫃買中心 MIS 單波全並行即時盤價（上櫃頻道統一為 otc_代號.tw）"""
     if index_only:
         batches = ["tse_t00.tw"]
     else:
@@ -1646,14 +1785,14 @@ def fetch_twse_realtime_quotes_parallel(
             if t.endswith(".TW"):
                 channels.append(f"tse_{c}.tw")
             elif t.endswith(".TWO"):
-                channels.append(f"otc_{c}.two")
+                channels.append(f"otc_{c}.tw")
 
         if extra_codes_tuple:
             for raw_c in extra_codes_tuple:
                 c = strip_suffix(raw_c)
                 if c and c not in known_codes:
                     channels.append(f"tse_{c}.tw")
-                    channels.append(f"otc_{c}.two")
+                    channels.append(f"otc_{c}.tw")
 
         channels = sorted(list(set(channels)))
         batches = [
@@ -1783,7 +1922,6 @@ def fetch_realtime_quotes_cached(
                 missing_stocks = sorted(list(target_codes - set(live_map.keys())))
                 missing_taiex = "^TWII" not in live_map
 
-                # 富果部分漏抓個股或加權指數時，向證交所 MIS 精準補齊缺漏項目
                 if missing_taiex and not missing_stocks:
                     twse_idx = fetch_twse_realtime_quotes_parallel(index_only=True)
                     if "^TWII" in twse_idx:
@@ -1836,7 +1974,6 @@ def fetch_realtime_quotes_cached(
             if filled_cnt > 0 and quote_source == "證交所盤後／官方日收盤":
                 quote_source = "證交所／櫃買官方日收盤"
 
-        # 若盤後官方收盤仍有缺漏標的（或缺少大盤 ^TWII），自動向證交所 MIS 補抓最後收盤快取
         final_missing = target_codes - set(live_map.keys())
         if is_off_hours and (final_missing or "^TWII" not in live_map):
             mis_backup = fetch_twse_realtime_quotes_parallel(
@@ -1908,7 +2045,8 @@ def scan_stage2_vectorized(
                 if diff > 0.05 and (diff / prev_c[i]) >= 0.005:
                     vec_ex_div_notes.append(f"{c}(-{diff:.2f})")
         else:
-            gap_fill_stocks.append(c)
+            if vec["last_hist_date"][i] < latest_dt_ts:
+                gap_fill_stocks.append(c)
 
     ma5 = (vec["ma5_sum4"] + close_arr) / 5.0
     ma10 = (vec["ma10_sum9"] + close_arr) / 10.0
@@ -2158,7 +2296,6 @@ def render_live_monitoring_fragment(
         prefer_fugle=prefer_fugle_mode,
     )
 
-    # 加權指數最終保底（若所有即時與盤後端點皆暫時無回傳，使用歷史日線最後一筆防止閃爍消失）
     if "^TWII" not in live_map and not taiex_hist.empty:
         last_tx = taiex_hist.iloc[-1]
         prev_tx = taiex_hist.iloc[-2] if len(taiex_hist) >= 2 else last_tx
@@ -2175,7 +2312,6 @@ def render_live_monitoring_fragment(
             "Volume": float(last_tx.get("Volume", 0.0)),
         }
 
-    # 1. 僅對大盤、0050 與實際庫存股合成完整歷史 DataFrame
     taiex_base = taiex_hist.copy()
     live_taiex_dt = (
         pd.to_datetime(live_map["^TWII"]["date"])
@@ -2220,7 +2356,6 @@ def render_live_monitoring_fragment(
                 m_c = cdf
             held_stock_dfs[t_key] = add_indicators(m_c)
 
-    # 自動補齊並鎖定尚未填寫進場日或初始停損價的庫存紀錄
     holdings_locked_updated = False
     for h_it in st.session_state["saved_holdings"]:
         if (
@@ -2262,7 +2397,6 @@ def render_live_monitoring_fragment(
             st.session_state["trade_history"],
         )
 
-    # 計算最新庫存估值與未實現損益
     total_buy_cost = 0
     calc_net_stock_val = 0
     calc_unrealized_net_pnl = 0
@@ -2347,7 +2481,6 @@ def render_live_monitoring_fragment(
         "unrealized_rows": unrealized_rows,
     }
 
-    # 更新側邊欄動態指標
     with sidebar_metrics_box.container():
         c_s1, c_s2 = st.columns(2)
         c_s1.metric("可動用現金", f"{cash_avail:,}")
@@ -2378,7 +2511,6 @@ def render_live_monitoring_fragment(
     idx = taiex.iloc[-1]
     live_tick_time = live_map.get("^TWII", {}).get("time", "")
 
-    # 2. 執行 NumPy 一維向量化選股掃描（< 2 ms）
     (
         passed_rows,
         watch_rows,
@@ -2509,9 +2641,6 @@ def render_live_monitoring_fragment(
             unsafe_allow_html=True,
         )
 
-    # ------------------------------------------------------
-    # 第一階段（Stage 1）：空頭破底翻 0050 代打檢核
-    # ------------------------------------------------------
     render_stage_header(
         "🛡️ 第一階段（Stage 1）：空頭破底翻 0050 代打檢核",
         "適用條件：大盤紅燈 ＋ 帳戶完全空手",
@@ -2618,9 +2747,6 @@ def render_live_monitoring_fragment(
                 f"訊號 B（連2日不破低站上5MA） = `{sig_b}`"
             )
 
-    # ------------------------------------------------------
-    # 第二階段（Stage 2）：200 檔主流標的五道濾網掃描（向量化極速結果）
-    # ------------------------------------------------------
     render_stage_header(
         f"🎯 第二階段（Stage 2）：{TOTAL_UNIVERSE} 檔主流標的五道濾網掃描",
         f"強制對齊大盤交易日 ({latest_dt}) ｜ 排序：近 20 日報酬率 (ROC_20)",
@@ -2707,9 +2833,6 @@ def render_live_monitoring_fragment(
     else:
         st.caption("目前篩選條件下無準候選觀察標的。")
 
-    # ------------------------------------------------------
-    # 第三階段（Stage 3）：庫存即時出場決策監控（隨盤中自動同步刷新）
-    # ------------------------------------------------------
     render_stage_header(
         "⚖️ 第三階段（Stage 3）：庫存即時出場決策監控",
         "13:15 尾盤決策優先順序：先執行出場，再評估開新倉（隨盤中同步更新）",
