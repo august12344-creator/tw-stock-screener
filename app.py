@@ -25,7 +25,7 @@ urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 ### 1. 網頁基本設定與策略常數（國泰證券 2.8 折精準費率）
 ### ==========================================================
 st.set_page_config(
-    page_title="台股量化波段交易終端 v7.0 Pro",
+    page_title="台股量化波段交易終端 v7.2 Pro",
     page_icon="📈",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -47,9 +47,7 @@ CONFIG = {
     "min_stop_pct": 0.035,         # 停損距下限 3.5%
     "max_stop_pct": 0.08,          # 停損距上限 8.0%
     "tax_fee_buffer": 0.0038,      # 雙邊稅費緩衝 0.38%
-    "etf_target_alloc_pct": 0.80,  # 0050 標準配置 80%
-    "etf_max_stop_pct": 0.05,      # 0050 停損降載門檻 5%
-    "breakeven_buffer": 1.005,     # +0.5% 含稅保本線
+    "breakeven_buffer": 1.005,     # +0.5% 含稅保本線（v5.1 階段二保本基準）
 }
 
 STOCK_UNIVERSE = {
@@ -1334,7 +1332,7 @@ def fetch_historical_base_data():
                     start=start_dt,
                     end=end_dt,
                     group_by="ticker",
-                    auto_adjust=False,
+                    auto_adjust=True,
                     progress=False,
                     threads=3,
                 )
@@ -1366,14 +1364,14 @@ def fetch_historical_base_data():
             "^TWII",
             start=start_dt,
             end=end_dt,
-            auto_adjust=False,
+            auto_adjust=True,
             progress=False,
         )
         taiex_base = clean_df(taiex_raw)
         if len(taiex_base) < 60:
             try:
                 tk_hist = yf.Ticker("^TWII").history(
-                    start=start_dt, end=end_dt, auto_adjust=False
+                    start=start_dt, end=end_dt, auto_adjust=True
                 )
                 taiex_base = clean_df(tk_hist)
             except Exception:
@@ -1414,14 +1412,14 @@ def fetch_historical_base_data():
             CONFIG["etf_ticker"],
             start=start_dt,
             end=end_dt,
-            auto_adjust=False,
+            auto_adjust=True,
             progress=False,
         )
         etf_base = clean_df(etf_raw)
         if len(etf_base) < 60:
             try:
                 etf_tk = yf.Ticker(CONFIG["etf_ticker"]).history(
-                    start=start_dt, end=end_dt, auto_adjust=False
+                    start=start_dt, end=end_dt, auto_adjust=True
                 )
                 etf_base = clean_df(etf_tk)
             except Exception:
@@ -1439,7 +1437,7 @@ def fetch_historical_base_data():
                     start=retry_start_dt,
                     end=end_dt,
                     group_by="ticker",
-                    auto_adjust=False,
+                    auto_adjust=True,
                     progress=False,
                     threads=False,
                 )
@@ -1906,7 +1904,9 @@ def fetch_realtime_quotes_cached(
     tw_now = datetime.datetime.now(TW_TZ)
     wd = tw_now.weekday()
     hhmm = tw_now.hour * 100 + tw_now.minute
-    is_off_hours = (wd >= 5) or (hhmm < 855) or (hhmm > 1435)
+    # 時間閘門：09:00 正式開盤前（含 08:30~08:59 盤前模擬試撮）嚴格視為尚未開盤，防止試撮假單干擾
+    is_pre_open = (wd < 5) and (830 <= hhmm < 900)
+    is_off_hours = (wd >= 5) or (hhmm < 900) or (hhmm > 1435)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex_txf:
         fut_txf = ex_txf.submit(fetch_taifex_txf_front_month)
@@ -1986,9 +1986,11 @@ def fetch_realtime_quotes_cached(
 
         txf_info = fut_txf.result()
 
+    if is_pre_open:
+        quote_source = "盤前試撮時段（鎖定前一交易日收盤基準）"
     tw_now_str = tw_now.strftime("%Y-%m-%d %H:%M:%S")
     live_ok = len(live_map) > 0 and not is_off_hours
-    return live_map, tw_now_str, quote_source, live_ok, txf_info
+    return live_map, tw_now_str, quote_source, live_ok, is_pre_open, txf_info
 
 
 def scan_stage2_vectorized(
@@ -2024,6 +2026,7 @@ def scan_stage2_vectorized(
 
     stale_stocks = []
     vec_ex_div_notes = []
+    vec_ex_div_map = {}
     gap_fill_stocks = []
 
     for i in range(n):
@@ -2043,7 +2046,9 @@ def scan_stage2_vectorized(
                 ref_prev_arr[i] = float(q["Prev_Close"])
                 diff = prev_c[i] - ref_prev_arr[i]
                 if diff > 0.05 and (diff / prev_c[i]) >= 0.005:
-                    vec_ex_div_notes.append(f"{c}(-{diff:.2f})")
+                    gap_v = round(diff, 2)
+                    vec_ex_div_map[c] = gap_v
+                    vec_ex_div_notes.append(f"{c}(-{gap_v:.2f})")
         else:
             if vec["last_hist_date"][i] < latest_dt_ts:
                 gap_fill_stocks.append(c)
@@ -2067,9 +2072,12 @@ def scan_stage2_vectorized(
         yf_sym = f"{c}.TW" if f"{c}.TW" in stock_hist_dict else f"{c}.TWO"
         df_s = stock_hist_dict.get(yf_sym)
         if df_s is not None and len(df_s) >= 62:
-            c_hist = df_s["Close"].to_numpy(dtype=np.float64)
-            l_hist = df_s["Low"].to_numpy(dtype=np.float64)
-            v_hist = df_s["Volume"].to_numpy(dtype=np.float64)
+            c_hist = df_s["Close"].to_numpy(dtype=np.float64).copy()
+            l_hist = df_s["Low"].to_numpy(dtype=np.float64).copy()
+            v_hist = df_s["Volume"].to_numpy(dtype=np.float64).copy()
+            if c in vec_ex_div_map:
+                c_hist = np.maximum(0.01, c_hist - vec_ex_div_map[c])
+                l_hist = np.maximum(0.01, l_hist - vec_ex_div_map[c])
             last_h_dt = pd.Timestamp(df_s.index[-1]).normalize()
             q = live_map.get(c)
             q_dt_norm = (
@@ -2283,7 +2291,7 @@ elif prefer_fugle_mode:
 auto_refresh_10s = st.sidebar.toggle(
     "🔄 盤中自動刷新（每 10 秒）",
     value=False,
-    help="自動更新行情看板、Stage 1/2 選股雷達與 Stage 3 即時出場決策總表，不干擾搜尋輸入與下方庫存帳本編輯。",
+    help="自動更新行情看板、主流個股選股雷達與庫存移動停利決策總表，不干擾搜尋輸入與下方庫存帳本編輯。",
 )
 
 if st.sidebar.button(
@@ -2316,7 +2324,6 @@ manual_held_sectors = st.sidebar.multiselect(
     default=[],
 )
 sidebar_sector_lock_box = st.sidebar.empty()
-is_empty_account = len(st.session_state["saved_holdings"]) == 0
 
 with st.spinner(f"正在載入 {TOTAL_UNIVERSE} 檔歷史均線基期與向量快照..."):
     (
@@ -2379,6 +2386,7 @@ def render_live_monitoring_fragment(
         fetch_time,
         quote_source,
         live_active,
+        is_pre_open,
         txf_info,
     ) = fetch_realtime_quotes_cached(
         tuple(sorted(extra_codes_set)),
@@ -2647,7 +2655,7 @@ def render_live_monitoring_fragment(
         st.markdown(
             f"""
             <div class="terminal-banner">
-                <div class="terminal-title">📈 台股雙段順勢波段量化終端 <span style="font-size:0.95rem; color:#38bdf8;">v7.0 Pro 極致效能版</span></div>
+                <div class="terminal-title">📈 台股順勢波段量化終端 <span style="font-size:0.95rem; color:#38bdf8;">v7.2 Pro 高盈虧比定案版</span></div>
                 <div class="terminal-sub">
                     <span class="badge-pill {pill_cls}">{pill_txt}</span>
                     基準交易日：<b>{latest_dt}</b> ｜ 載入：<b>{len(stock_hist_dict)}/{TOTAL_UNIVERSE} 檔</b> ｜ 即時更新：<b>{fetch_time}</b>（基期 {hist_sync_time}）{auto_badge}{missing_txt}{ex_div_txt}
@@ -2710,12 +2718,18 @@ def render_live_monitoring_fragment(
     col5.metric("20MA (月線)", f"{idx['MA20']:,.2f}")
     col6.metric("60MA (季線)", f"{idx['MA60']:,.2f}")
 
+    if is_pre_open:
+        st.info(
+            "⏳ **目前為盤前模擬試撮時段（08:30～08:59）**："
+            "已啟動時間閘門鎖定前一交易日收盤基準，避免試撮假單造成誤判；將於 **09:00 正式開盤**自動切換盤中即時報價。"
+        )
+
     if bull_switch:
         st.markdown(
             """
             <div class="regime-box regime-bull">
-                <b>🟢 大盤多頭綠燈開啟（允許右側個股開倉）</b><br>
-                指數同時站上 5MA / 10MA / 20MA 且 5MA &gt; 10MA ➔ 開放第二階段主流個股選股（每日限新開 1 倉、同細分族群限持 1 檔）。
+                <b>🟢 大盤多頭綠燈開啟（允許右側 mainstream 個股開倉）</b><br>
+                指數同時站上 5MA / 10MA / 20MA 且 5MA &gt; 10MA ➔ 開放主流個股五道濾網開倉（每日限新開 1 倉、同細分族群限持 1 檔）。
             </div>
             """,
             unsafe_allow_html=True,
@@ -2724,121 +2738,15 @@ def render_live_monitoring_fragment(
         st.markdown(
             """
             <div class="regime-box regime-bear">
-                <b>🔴 大盤多頭開關關閉（全面禁止新開個股倉位）</b><br>
-                指數未同時站上短中期均線或 5MA 未大於 10MA ➔ 嚴禁買進任何個股；僅在完全空手且觸發破底翻時啟用第一階段 0050 代打。
+                <b>🔴 大盤多頭開關關閉（全面空手抱現金觀望｜嚴禁新開倉）</b><br>
+                指數未同時站上短中期均線或 5MA 未大於 10MA ➔ 嚴禁買進任何個股或逆勢搶反彈，保留現金靜待大盤重回多頭排列。
             </div>
             """,
             unsafe_allow_html=True,
         )
 
     render_stage_header(
-        "🛡️ 第一階段（Stage 1）：空頭破底翻 0050 代打檢核",
-        "適用條件：大盤紅燈 ＋ 帳戶完全空手",
-    )
-
-    if not etf_df.empty:
-        etf_last = etf_df.iloc[-1]
-        recent_taiex = taiex.tail(15)
-        min_pos = int(recent_taiex["Low"].argmin())
-        wave_low_idx = float(recent_taiex["Low"].iloc[min_pos])
-        wave_low_dt = recent_taiex.index[min_pos]
-        wave_low_etf = round_tw_tick(
-            float(etf_df.tail(15)["Low"].min()),
-            mode="floor",
-        )
-
-        prior_hist = taiex.loc[:wave_low_dt].iloc[:-1]
-        if len(prior_hist) >= 5:
-            pre_break_20d_low = float(prior_hist.tail(20)["Low"].min())
-            pre_break_10d_low = float(prior_hist.tail(10)["Low"].min())
-        else:
-            pre_break_20d_low = float(idx["Prev_Low_20d"])
-            pre_break_10d_low = pre_break_20d_low
-
-        bars_after_low = taiex.loc[wave_low_dt:].iloc[1:]
-        no_new_low = len(bars_after_low)
-        did_break_20d = wave_low_idx < pre_break_20d_low
-
-        sig_a = (
-            did_break_20d
-            and (no_new_low <= 3)
-            and (idx["Close"] > idx["Open"])
-            and (idx["Close"] > pre_break_20d_low)
-        )
-        sig_b = (
-            did_break_20d
-            and (no_new_low >= 2)
-            and (idx["Close"] > idx["MA5"])
-        )
-
-        c1, c2, c3, c4 = st.columns(4)
-        c1.metric("0050 最新成交價", f"{etf_last['Close']:.2f} 元")
-        c2.metric("0050 本波最低 (停損點)", f"{wave_low_etf:.2f} 元")
-        c3.metric(
-            "破底前 20 日低點",
-            f"{pre_break_20d_low:,.2f}",
-            f"10日頸線 {pre_break_10d_low:,.2f}",
-        )
-        c4.metric(
-            "波段底後不破低天數",
-            f"{no_new_low} 天",
-            f"波段底 {wave_low_idx:,.2f}",
-        )
-
-        stop_dist_etf = (
-            (etf_last["Close"] - wave_low_etf) / etf_last["Close"]
-        )
-        alloc_pct = CONFIG["etf_target_alloc_pct"]
-        budget = total_equity * alloc_pct
-        if stop_dist_etf > CONFIG["etf_max_stop_pct"]:
-            budget = min(
-                total_equity * 0.48,
-                (2 * risk_1r) / max(0.01, stop_dist_etf),
-            )
-            note = (
-                f"⚠️ 停損距離 {stop_dist_etf*100:.2f}% "
-                "超過 5%，已自動啟動降載"
-            )
-        else:
-            note = (
-                f"✅ 停損距離 {stop_dist_etf*100:.2f}% "
-                "（標準 80% 配置）"
-            )
-
-        denom_etf = etf_last["Close"] * (1.0 + CONFIG["fee_rate"])
-        etf_shares = (
-            math.floor(min(budget, cash_avail) / denom_etf)
-            if denom_etf > 0
-            else 0
-        )
-        while (
-            etf_shares > 0
-            and calc_buy_detail(etf_last["Close"], etf_shares)["total_cost"]
-            > cash_avail
-        ):
-            etf_shares -= 1
-        etf_buy = calc_buy_detail(etf_last["Close"], etf_shares)
-
-        if (sig_a or sig_b) and is_empty_account and not bull_switch:
-            st.warning(
-                f"⚡ **觸發第一階段買進訊號！**（訊號A={sig_a} / 訊號B={sig_b}）｜ {note}"
-            )
-            st.info(
-                f"👉 **下單指令**：買進 **0050 共 {etf_shares:,} 股**"
-                f"（{etf_shares // 1000} 張 {etf_shares % 1000} 股），"
-                f"成交價金 {etf_buy['gross']:,} 元＋買進手續費"
-                f"{etf_buy['fee']:,} 元＝**總扣款 {etf_buy['total_cost']:,} 元**，"
-                f"停損智慧單設 **{wave_low_etf:.2f} 元**。"
-            )
-        else:
-            st.caption(
-                f"檢核狀態：破20日低前提 = `{did_break_20d}` ｜ "
-                f"訊號 A（破底翻站回） = `{sig_a}` ｜ "
-                f"訊號 B（連2日不破低站上5MA） = `{sig_b}`"
-            )
-
-    render_stage_header(
-        f"🎯 第二階段（Stage 2）：{TOTAL_UNIVERSE} 檔主流標的五道濾網掃描",
+        f"🎯 選股雷達（Stage 1）：{TOTAL_UNIVERSE} 檔主流標的五道濾網掃描",
         f"強制對齊大盤交易日 ({latest_dt}) ｜ 排序：近 20 日報酬率 (ROC_20)",
     )
 
@@ -2924,8 +2832,8 @@ def render_live_monitoring_fragment(
         st.caption("目前篩選條件下無準候選觀察標的。")
 
     render_stage_header(
-        "⚖️ 第三階段（Stage 3）：庫存即時出場決策監控",
-        "13:15 尾盤決策優先順序：先執行出場，再評估開新倉（隨盤中同步更新）",
+        "⚖️ 移動停利監控（Stage 2）：v5.1 三階段全倉移動停利決策",
+        "13:15 尾盤決策優先順序：先執行出場，再評估開新倉（未達+1R守停損 ｜ +1R全倉保本 ｜ +2R全倉沿20MA鎖利）",
     )
 
     h_m1, h_m2, h_m3, h_m4 = st.columns(4)
@@ -2941,7 +2849,6 @@ def render_live_monitoring_fragment(
         shares = int(item["目前持有股數"])
         entry_dt_str = str(item.get("進場日期", "")).strip()
         locked_stp = float(item.get("初始停損價", 0.0))
-        is_halved = bool(item.get("已減碼", False))
 
         b_det = calc_buy_detail(buy_p, shares)
         exact_be = calc_exact_breakeven(raw_code, buy_p, shares)
@@ -2964,27 +2871,11 @@ def render_live_monitoring_fragment(
                 if b_det["total_cost"] > 0
                 else 0.0
             )
-
-            if idx["Close"] > idx["MA60"] and idx["MA20"] > idx["MA60"]:
-                action = (
-                    "🔄 大盤站穩季線且月線黃金交叉："
-                    f"13:15 全數出清 {shares} 股切換至 Stage 2 個股"
-                )
-            elif curr_c < low_e:
-                action = (
-                    f"🚨 跌破鎖定破底停損（{low_e:.2f}）："
-                    f"全數賣出 {shares} 股"
-                )
-            elif curr_c < ma20_e and idx["Close"] > idx["MA20"]:
-                action = (
-                    f"🚨 跌破 20MA（{ma20_e:.2f}）："
-                    "13:15 轉弱全數出清"
-                )
+            eff_0050 = max(low_e, round_tw_tick(ma20_e, mode="floor"))
+            if curr_c < eff_0050:
+                action = f"🚨 跌破 0050 防守線（{eff_0050:.2f}）：13:15 全數賣出 {shares} 股"
             else:
-                action = (
-                    f"🟢 代打續抱：盤前掛 {low_e:.2f} 元停損單，"
-                    "觀察大盤季線切換"
-                )
+                action = f"🟢 0050 續抱：有效防守 {eff_0050:.2f} 元（20MA={ma20_e:.2f}）"
 
             exit_results.append(
                 {
@@ -2997,7 +2888,7 @@ def render_live_monitoring_fragment(
                     "稅後未實現損益": f"{net_pnl:+,} ({net_roi:+.2f}%)",
                     "鎖定初始停損": low_e,
                     "含稅損益兩平價": exact_be,
-                    "目前有效防守價": low_e,
+                    "目前有效防守價": eff_0050,
                     "尾盤決策指令(13:15)": action,
                 }
             )
@@ -3048,8 +2939,6 @@ def render_live_monitoring_fragment(
         sdf = held_stock_dfs[matched_t]
         sr = sdf.iloc[-1]
         curr_c = float(sr["Close"])
-        ma5 = float(sr["MA5"])
-        ma10 = float(sr["MA10"])
         ma20 = float(sr["MA20"])
 
         s_det = calc_sell_detail(raw_code, curr_c, shares)
@@ -3071,21 +2960,21 @@ def render_live_monitoring_fragment(
                 etf_df,
             )
 
+        # 修正進場當日最高價前視偏差：僅採計「進場日之後」的歷史日線最高價，進場當日僅以買進價與最新價評估
+        peak_p = max(buy_p, curr_c)
         if entry_dt_str:
             try:
-                post_df = sdf.loc[pd.to_datetime(entry_dt_str) :]
-                if post_df.empty:
-                    post_df = sdf.tail(1)
+                entry_ts = pd.to_datetime(entry_dt_str)
+                after_entry_df = sdf.loc[sdf.index > entry_ts]
+                if not after_entry_df.empty:
+                    peak_p = max(
+                        peak_p,
+                        float(after_entry_df["High"].max()),
+                        float(after_entry_df["Close"].max()),
+                    )
             except Exception:
-                post_df = sdf.tail(1)
-        else:
-            post_df = sdf.tail(1)
+                pass
 
-        peak_p = max(
-            float(post_df["High"].max()),
-            float(post_df["Close"].max()),
-            curr_c,
-        )
         rps = buy_p - init_stp
         max_r = (peak_p - buy_p) / rps if rps > 0 else 0.0
         be_price = max(
@@ -3096,58 +2985,44 @@ def render_live_monitoring_fragment(
             ),
         )
 
-        if not is_halved:
+        # v5.1 三階段全倉移動停利邏輯（高盈虧比定案版：不因 5MA/10MA 洗盤提前砍半）
+        if max_r >= 2.0:
+            one_r_lock = round_tw_tick(buy_p + rps, mode="floor")
+            ma20_floor = round_tw_tick(ma20, mode="floor")
+            eff_defense = max(init_stp, be_price, one_r_lock, ma20_floor)
+            if curr_c < eff_defense:
+                action = (
+                    f"🚨 跌破 +2R 移動停利線（{eff_defense:.2f}｜20MA={ma20:.2f}）："
+                    f"13:15 全數賣出 {shares} 股"
+                )
+            else:
+                action = (
+                    f"🟢 階段三｜+2R 主升段鎖利（最高 +{max_r:.2f}R）："
+                    f"全倉沿 20MA（{ma20:.2f}）續抱，有效防守 {eff_defense:.2f} 元"
+                )
+        elif max_r >= 1.0:
+            eff_defense = max(init_stp, be_price)
+            if curr_c < eff_defense:
+                action = (
+                    f"🚨 觸及 +1R 保本底線（{eff_defense:.2f}）："
+                    f"13:15 全數賣出 {shares} 股"
+                )
+            else:
+                action = (
+                    f"🟡 階段二｜+1R 全倉保本（最高 +{max_r:.2f}R）："
+                    f"盤前掛 {eff_defense:.2f} 元保本智慧單，全倉續抱衝刺 +2R"
+                )
+        else:
             eff_defense = init_stp
             if curr_c < init_stp:
                 action = (
                     f"🚨 觸發鎖定停損（跌破 {init_stp:.2f}）："
                     f"13:15 全數賣出 {shares} 股"
                 )
-            elif max_r >= 1.0 and curr_c < ma10:
-                action = (
-                    f"🚨 達 +1R 且破 10MA（{ma10:.2f}）："
-                    f"13:15 全數賣出 {shares} 股"
-                )
-            elif max_r >= 1.0 and curr_c < ma5 and shares >= 2:
-                s_half = shares // 2
-                r_sh = shares - s_half
-                action = (
-                    f"⚡ 達 +1R 且破 5MA（{ma5:.2f}）："
-                    f"13:15 出一半 {s_half} 股；剩 {r_sh} 股"
-                    f"明掛 {be_price:.2f} 元保本單"
-                )
-            elif max_r >= 1.0:
-                action = (
-                    f"🟢 已達 +{max_r:.2f}R（未破 5MA）："
-                    f"全倉續抱，破 5MA（{ma5:.2f}）再出一半"
-                )
             else:
                 action = (
-                    f"🛡️ 初始防守（最高 +{max_r:.2f}R）："
-                    f"13:15 嚴守停損 {init_stp:.2f} 元"
-                )
-        else:
-            fl_px = max(init_stp, be_price)
-            trail_ma = ma20 if max_r >= 2.0 else ma10
-            trail_lbl = "20MA(+2R移動停利)" if max_r >= 2.0 else "10MA"
-            eff_defense = max(
-                fl_px,
-                round_tw_tick(trail_ma, mode="floor"),
-            )
-            if curr_c < fl_px:
-                action = (
-                    f"🚨 觸及保本底線（{fl_px:.2f}）："
-                    f"剩餘 {shares} 股全出"
-                )
-            elif curr_c < trail_ma:
-                action = (
-                    f"🚨 跌破 {trail_lbl}（{trail_ma:.2f}）："
-                    f"13:15 剩餘 {shares} 股全出"
-                )
-            else:
-                action = (
-                    f"🟢 半倉鎖利續抱（最高 +{max_r:.2f}R）："
-                    f"盤前掛 {fl_px:.2f} 保本單，守 {trail_lbl}（{trail_ma:.2f}）"
+                    f"🛡️ 階段一｜初始防守（最高 +{max_r:.2f}R）："
+                    f"13:15 嚴守停損 {init_stp:.2f} 元（達 +1R 自動上移保本）"
                 )
 
         exit_results.append(
@@ -3362,10 +3237,6 @@ with tab1:
                     value=max_sh,
                     step=100 if max_sh >= 100 else 1,
                 )
-                mark_halved = st.checkbox(
-                    "標記為「已減碼(+1R出一半)」（剩餘部位自動進入保本移動停利）",
-                    value=(s_shares < max_sh),
-                )
                 sub_sell = st.form_submit_button(
                     "💰 確認賣出並結算損益", type="primary", width="stretch"
                 )
@@ -3383,8 +3254,6 @@ with tab1:
                     st.session_state["saved_holdings"].pop(sel_idx)
                 else:
                     target_h["目前持有股數"] = max_sh - int(s_shares)
-                    if mark_halved:
-                        target_h["已減碼"] = True
 
                 st.session_state["trade_history"].append(
                     {
@@ -3486,7 +3355,7 @@ with tab_spec:
                     {"費用項目": "ETF 證交稅 (0050)", "系統設定值": "0.1%（賣出時無條件捨去至整數元）"},
                     {"費用項目": "雙邊稅費風險緩衝", "系統設定值": "買進價 × 0.38%（預先納入 1R 股數計算）"},
                     {"參數項目": "保本智慧單基準", "系統設定值": "max(含稅損益兩平價, 買進均價 × 1.005)"},
-                    {"費用項目": "Stage 1 0050 配置", "系統設定值": "標準 80%（停損距 > 5% 自動降載至 <= 48%）"},
+                    {"參數項目": "移動停利與空頭紀律", "系統設定值": "v5.1 全倉三階段移動停利（+1R保本 / +2R守20MA）｜空頭紅燈全面抱現金"},
                 ]
             )
         )
