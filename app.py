@@ -1138,7 +1138,7 @@ def fetch_historical_base_data():
             except Exception:
                 pass
 
-   # 3. 針對漏網標的執行「小批次 ＋ 單點 Chart API ＋ 證交所月線」三重補抓，消除抓不到個股
+# 3. 針對漏網標的執行「小批次 ＋ 單點 Chart API ＋ 證交所月線」三重補抓，消除抓不到個股
 retry_tickers = [t for t in tickers if t not in stock_hist_dict]
 if retry_tickers:
     time.sleep(1.0)
@@ -1187,49 +1187,63 @@ for t_miss in still_missing_hist:
                 stock_hist_dict[t_miss] = df_s
 
 # 3.2 修正 41 檔上櫃(.TWO)歷史基期落後 1 交易日：以櫃買/證交所官方收盤真實 OHLCV 補齊 T-1
-if not taiex_base.empty and stock_hist_dict:
-    latest_hist_td = taiex_base.index[-1]
-    lagging_tickers = [
-        t for t, df_h in stock_hist_dict.items()
-        if not df_h.empty and df_h.index[-1] < latest_hist_td
+    if not taiex_base.empty and stock_hist_dict:
+        latest_hist_td = taiex_base.index[-1]
+        lagging_tickers = [
+            t for t, df_h in stock_hist_dict.items()
+            if not df_h.empty and df_h.index[-1] < latest_hist_td
+        ]
+        if lagging_tickers:
+            official_eod = _fetch_all_official_eod_safe()
+            for t_lag in lagging_tickers:
+                c_code = strip_suffix(t_lag)
+                eod_bar = official_eod.get(c_code)
+                if not eod_bar:
+                    continue
+                eod_ts = pd.to_datetime(eod_bar["date"])
+                df_old = stock_hist_dict[t_lag]
+                if eod_ts > df_old.index[-1] and float(eod_bar["Close"]) > 0:
+                    new_row = pd.DataFrame(
+                        [{
+                            "Open": float(eod_bar["Open"]),
+                            "High": float(eod_bar["High"]),
+                            "Low": float(eod_bar["Low"]),
+                            "Close": float(eod_bar["Close"]),
+                            "Volume": float(eod_bar["Volume"]),
+                        }],
+                        index=[eod_ts],
+                    )
+                    stock_hist_dict[t_lag] = pd.concat([df_old, new_row]).sort_index()
+
+    universe_vectors = precompute_universe_snapshot_vectors(stock_hist_dict)
+    missing_list = [
+        f"{strip_suffix(t)}{STOCK_UNIVERSE[t][0]}"
+        for t in tickers
+        if t not in stock_hist_dict
     ]
-    if lagging_tickers:
-        official_eod = _fetch_all_official_eod_safe()
-        for t_lag in lagging_tickers:
-            c_code = strip_suffix(t_lag)
-            eod_bar = official_eod.get(c_code)
-            if not eod_bar:
-                continue
-            eod_ts = pd.to_datetime(eod_bar["date"])
-            df_old = stock_hist_dict[t_lag]
-            if eod_ts > df_old.index[-1] and float(eod_bar["Close"]) > 0:
-                new_row = pd.DataFrame(
-                    [{
-                        "Open": float(eod_bar["Open"]),
-                        "High": float(eod_bar["High"]),
-                        "Low": float(eod_bar["Low"]),
-                        "Close": float(eod_bar["Close"]),
-                        "Volume": float(eod_bar["Volume"]),
-                    }],
-                    index=[eod_ts],
-                )
-                stock_hist_dict[t_lag] = pd.concat([df_old, new_row]).sort_index()
+    hist_sync_time = tw_now.strftime("%H:%M:%S")
+    result_pkg = (
+        taiex_base,
+        etf_base,
+        stock_hist_dict,
+        universe_vectors,
+        missing_list,
+        hist_sync_time,
+    )
 
-universe_vectors = precompute_universe_snapshot_vectors(stock_hist_dict)
-# 4. 寫入當日磁碟快取並清理舊快取
-try:
-    for old_f in glob.glob(f"{HIST_CACHE_PREFIX}*.pkl"):
-        if old_f != cache_path:
-            os.remove(old_f)
-    tmp_pkl = f"{cache_path}.tmp"
-    with open(tmp_pkl, "wb") as f:
-        pickle.dump(result_pkg, f, protocol=pickle.HIGHEST_PROTOCOL)
-    os.replace(tmp_pkl, cache_path)
-except Exception:
-    pass
+    # 4. 寫入當日磁碟快取並清理舊快取
+    try:
+        for old_f in glob.glob(f"{HIST_CACHE_PREFIX}*.pkl"):
+            if old_f != cache_path:
+                os.remove(old_f)
+        tmp_pkl = f"{cache_path}.tmp"
+        with open(tmp_pkl, "wb") as f:
+            pickle.dump(result_pkg, f, protocol=pickle.HIGHEST_PROTOCOL)
+        os.replace(tmp_pkl, cache_path)
+    except Exception:
+        pass
 
-return result_pkg
-
+    return result_pkg
 
 def _fetch_twse_mi_index_fallback() -> dict:
     """證交所官網主力每日收盤行情表單 (MI_INDEX ALLBUT0999) 全市場備援"""
