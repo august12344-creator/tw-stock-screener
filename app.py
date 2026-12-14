@@ -1215,8 +1215,8 @@ if not taiex_base.empty and stock_hist_dict:
                 )
                 stock_hist_dict[t_lag] = pd.concat([df_old, new_row]).sort_index()
 
- universe_vectors = precompute_universe_snapshot_vectors(stock_hist_dict)
-    # 4. 寫入當日磁碟快取並清理舊快取
+universe_vectors = precompute_universe_snapshot_vectors(stock_hist_dict)
+# 4. 寫入當日磁碟快取並清理舊快取
     try:
         for old_f in glob.glob(f"{HIST_CACHE_PREFIX}*.pkl"):
             if old_f != cache_path:
