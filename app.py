@@ -15,8 +15,11 @@ import pandas as pd
 import requests
 from requests.adapters import HTTPAdapter
 import streamlit as st
+import urllib3
 from urllib3.util.retry import Retry
 import yfinance as yf
+
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 ### ==========================================================
 ### 1. 網頁基本設定與策略常數（國泰證券 2.8 折精準費率）
@@ -152,106 +155,106 @@ STOCK_UNIVERSE = {
     "2886.TW": ("兆豐金", "金控"),
     "2884.TW": ("玉山金", "金控"),
     # ================= 擴充 100 檔（補足完整 200 檔觀察池） =================
+    "5347.TWO": ("世界", "半導體晶圓"),
+    "6770.TW": ("力積電", "半導體晶圓"),
     "6488.TWO": ("環球晶", "矽晶圓"),
     "5483.TWO": ("中美晶", "矽晶圓"),
-    "6182.TWO": ("合晶", "矽晶圓"),
     "3532.TW": ("台勝科", "矽晶圓"),
-    "3016.TW": ("嘉晶", "化合物半導體"),
-    "3707.TWO": ("漢磊", "化合物半導體"),
-    "3105.TWO": ("穩懋", "PA砷化鎵"),
-    "8086.TWO": ("宏捷科", "PA砷化鎵"),
-    "2455.TW": ("全新", "PA砷化鎵"),
+    "6182.TWO": ("合晶", "矽晶圓"),
+    "8088.TWO": ("品安", "記憶體"),
+    "8271.TW": ("宇瞻", "記憶體"),
+    "3006.TW": ("晶豪科", "記憶體"),
+    "6147.TWO": ("頎邦", "封測"),
+    "3374.TWO": ("精材", "封測"),
+    "6515.TW": ("穎崴", "封測"),
+    "6640.TWO": ("均華", "半導體設備"),
+    "5443.TWO": ("均豪", "半導體設備"),
+    "3402.TWO": ("漢科", "半導體設備"),
+    "2404.TW": ("漢唐", "半導體設備"),
+    "6196.TW": ("帆宣", "半導體設備"),
+    "2467.TW": ("志聖", "半導體設備"),
+    "1717.TW": ("長興", "特用化學"),
+    "4755.TW": ("三福化", "特用化學"),
+    "1722.TW": ("台肥", "特用化學"),
+    "4763.TW": ("材料-KY", "特用化學"),
     "3081.TWO": ("聯亞", "矽光子CPO"),
     "3163.TWO": ("波若威", "矽光子CPO"),
     "4908.TWO": ("前鼎", "矽光子CPO"),
-    "6515.TW": ("穎崴", "半導體測試介面"),
-    "6223.TWO": ("旺矽", "半導體測試介面"),
-    "6683.TWO": ("雍智科技", "半導體測試介面"),
-    "6510.TWO": ("精測", "半導體測試介面"),
-    "1560.TW": ("中砂", "半導體耗材"),
-    "8028.TW": ("昇陽半導體", "半導體晶圓"),
-    "2404.TW": ("漢唐", "無塵室工程"),
-    "6196.TW": ("帆宣", "半導體設備"),
-    "6139.TW": ("亞翔", "無塵室工程"),
-    "5536.TWO": ("聖暉*", "無塵室工程"),
-    "6613.TWO": ("朋億*", "無塵室工程"),
-    "6691.TW": ("洋基工程", "無塵室工程"),
-    "5434.TW": ("崇越", "半導體通路材料"),
-    "3010.TW": ("華立", "半導體通路材料"),
-    "3702.TW": ("大聯大", "IC通路"),
-    "3036.TW": ("文曄", "IC通路"),
-    "8112.TW": ("至上", "IC通路"),
+    "6451.TW": ("訊芯-KY", "矽光子CPO"),
+    "3234.TWO": ("光環", "矽光子CPO"),
+    "2455.TW": ("全新", "PA功率放大器"),
+    "3105.TWO": ("穩懋", "PA功率放大器"),
+    "8086.TWO": ("宏捷科", "PA功率放大器"),
+    "3529.TWO": ("力旺", "IP矽智財"),
+    "6643.TWO": ("M31", "IP矽智財"),
+    "6531.TW": ("愛普*", "IP矽智財"),
+    "3035.TW": ("智原", "IP矽智財"),
+    "6533.TW": ("晶心科", "IP矽智財"),
+    "2458.TW": ("義隆", "IC設計"),
+    "3545.TW": ("敦泰", "IC設計"),
+    "8016.TW": ("矽創", "IC設計"),
+    "4919.TW": ("新唐", "IC設計"),
+    "3227.TWO": ("原相", "IC設計"),
+    "6104.TWO": ("創惟", "IC設計"),
+    "5274.TWO": ("信驊", "IC設計"),
+    "4938.TW": ("和碩", "AI伺服器ODM"),
+    "2352.TW": ("佳世達", "PC品牌"),
+    "2353.TW": ("宏碁", "PC品牌"),
+    "2377.TW": ("微星", "PC品牌"),
+    "2395.TW": ("研華", "工業電腦IPC"),
+    "6414.TW": ("樺漢", "工業電腦IPC"),
+    "6166.TW": ("凌華", "工業電腦IPC"),
+    "8050.TWO": ("廣積", "工業電腦IPC"),
+    "3022.TW": ("威強電", "工業電腦IPC"),
+    "5284.TW": ("jpp-KY", "AI機構件"),
+    "8996.TW": ("高力", "散熱"),
+    "3013.TW": ("晟銘電", "伺服器機殼"),
+    "8210.TW": ("勤誠", "伺服器機殼"),
+    "6117.TW": ("迎廣", "伺服器機殼"),
+    "2059.TW": ("川湖", "伺服器導軌"),
+    "6805.TW": ("富世達", "軸承樞紐"),
+    "3376.TW": ("新日興", "軸承樞紐"),
+    "3548.TWO": ("兆利", "軸承樞紐"),
+    "6282.TW": ("康舒", "電源管理"),
+    "2420.TW": ("新巨", "電源管理"),
+    "6191.TW": ("精成科", "PCB硬板"),
+    "2355.TW": ("敬鵬", "PCB硬板"),
+    "2367.TW": ("燿華", "PCB硬板"),
+    "4927.TW": ("泰鼎-KY", "PCB硬板"),
+    "6213.TW": ("聯茂", "銅箔基板CCL"),
+    "2492.TW": ("華新科", "被動元件"),
+    "6173.TWO": ("信昌電", "被動元件"),
+    "2472.TW": ("立隆電", "被動元件"),
+    "3026.TW": ("禾伸堂", "被動元件"),
     "3211.TWO": ("順達", "BBU電池模組"),
     "6121.TWO": ("新普", "BBU電池模組"),
     "4931.TWO": ("新盛力", "BBU電池模組"),
-    "6781.TW": ("AES-KY", "BBU電池模組"),
-    "2059.TW": ("川湖", "AI伺服器機構"),
-    "8210.TW": ("勤誠", "AI伺服器機構"),
-    "3693.TW": ("營邦", "AI伺服器機構"),
-    "6117.TW": ("迎廣", "AI伺服器機構"),
-    "3013.TW": ("晟銘電", "AI伺服器機構"),
-    "2377.TW": ("微星", "PC與板卡"),
-    "3515.TW": ("華擎", "PC與板卡"),
-    "3005.TW": ("神基", "強固電腦"),
-    "2395.TW": ("研華", "工業電腦"),
-    "6414.TW": ("樺漢", "工業電腦"),
-    "8114.TW": ("振樺電", "工業電腦"),
-    "6166.TW": ("凌華", "工業電腦"),
-    "3088.TWO": ("艾訊", "工業電腦"),
-    "6206.TW": ("飛捷", "工業電腦"),
-    "2360.TW": ("致茂", "量測與自動化"),
-    "2474.TW": ("可成", "金屬機殼"),
-    "5264.TW": ("鎧勝-KY", "金屬機殼"),
-    "2354.TW": ("鴻準", "金屬機殼"),
-    "4938.TW": ("和碩", "電子代工"),
-    "2312.TW": ("金寶", "電子代工"),
-    "2328.TW": ("廣宇", "電子零組件"),
-    "2392.TW": ("正崴", "電子零組件"),
-    "2492.TW": ("華新科", "被動元件"),
-    "6173.TWO": ("信昌電", "被動元件"),
-    "2478.TW": ("大毅", "被動元件"),
-    "2428.TW": ("興勤", "被動元件"),
-    "3042.TW": ("晶技", "石英元件"),
-    "6271.TW": ("同欣電", "封測"),
-    "6789.TW": ("采鈺", "光學感測"),
-    "3374.TWO": ("精材", "封測"),
-    "3264.TWO": ("欣銓", "封測"),
-    "6257.TW": ("矽格", "封測"),
-    "3265.TWO": ("台星科", "封測"),
-    "2329.TW": ("華泰", "封測"),
-    "6548.TWO": ("長科*", "導線架"),
-    "2351.TW": ("順德", "導線架"),
-    "5285.TW": ("界霖", "導線架"),
+    "3504.TW": ("揚明光", "光學鏡頭"),
+    "3019.TW": ("亞光", "光學鏡頭"),
+    "6176.TW": ("瑞儀", "面板光電"),
+    "2393.TW": ("億光", "面板光電"),
+    "3704.TW": ("合勤控", "網通"),
+    "3380.TW": ("明泰", "網通"),
+    "5203.TW": ("訊連", "資訊軟體"),
+    "6112.TW": ("邁達特", "資訊軟體"),
     "1504.TW": ("東元", "重電能源"),
-    "1605.TW": ("華新", "電線電纜"),
-    "9958.TW": ("世紀鋼", "離岸風電"),
-    "3708.TW": ("上緯投控", "離岸風電"),
-    "6806.TW": ("森崴能源", "綠能環保"),
     "6869.TW": ("雲豹能源", "綠能環保"),
-    "8926.TW": ("台汽電", "重電能源"),
-    "1301.TW": ("台塑", "塑化"),
-    "1303.TW": ("南亞", "塑化"),
-    "1326.TW": ("台化", "塑化"),
-    "6505.TW": ("台塑化", "塑化"),
+    "9958.TW": ("世紀鋼", "綠能環保"),
+    "1605.TW": ("華新", "電線電纜"),
+    "1608.TW": ("華榮", "電線電纜"),
+    "1590.TW": ("亞德客-KY", "機器人自動化"),
+    "2374.TW": ("佳能", "機器人視覺"),
+    "3059.TW": ("華晶科", "機器人視覺"),
+    "2208.TW": ("台船", "航太軍工"),
+    "2645.TW": ("長榮航太", "航太軍工"),
+    "1301.TW": ("台塑", "塑化原物料"),
+    "1303.TW": ("南亞", "塑化原物料"),
     "2002.TW": ("中鋼", "鋼鐵"),
     "2014.TW": ("中鴻", "鋼鐵"),
-    "2027.TW": ("大成鋼", "鋼鐵"),
-    "1101.TW": ("台泥", "水泥"),
-    "1102.TW": ("亞泥", "水泥"),
+    "2542.TW": ("興富發", "營建地產"),
     "1216.TW": ("統一", "食品內需"),
     "2912.TW": ("統一超", "百貨零售"),
-    "2207.TW": ("和泰車", "汽車"),
-    "1319.TW": ("東陽", "汽車零組件"),
-    "1522.TW": ("堤維西", "汽車零組件"),
-    "9914.TW": ("美利達", "自行車"),
-    "9921.TW": ("巨大", "自行車"),
-    "1476.TW": ("儒鴻", "紡織成衣"),
-    "1477.TW": ("聚陽", "紡織成衣"),
-    "9904.TW": ("寶成", "製鞋"),
-    "9910.TW": ("豐泰", "製鞋"),
-    "2412.TW": ("中華電", "電信"),
-    "3045.TW": ("台灣大", "電信"),
-    "4904.TW": ("遠傳", "電信"),
+    "6446.TW": ("藥華藥", "生技醫療"),
 }
 
 TOTAL_UNIVERSE = len(STOCK_UNIVERSE)
@@ -640,6 +643,7 @@ def get_fugle_api_key() -> str:
 @st.cache_resource
 def get_twse_session() -> requests.Session:
     sess = requests.Session()
+    sess.verify = False  # 證交所官網專用關閉憑證驗證，避免 SSLError 靜默失敗
     retries = Retry(
         total=2,
         backoff_factor=0.25,
@@ -799,7 +803,11 @@ def clean_df(df: pd.DataFrame) -> pd.DataFrame:
         return pd.DataFrame()
     out = df.copy()
     if isinstance(out.columns, pd.MultiIndex):
-        out.columns = out.columns.get_level_values(-1)
+        lvl0 = set(out.columns.get_level_values(0))
+        if {"Open", "High", "Low", "Close"}.issubset(lvl0):
+            out.columns = out.columns.get_level_values(0)
+        else:
+            out.columns = out.columns.get_level_values(-1)
     needed = ["Open", "High", "Low", "Close", "Volume"]
     for col in needed:
         if col not in out.columns:
@@ -842,7 +850,6 @@ def merge_live_bar(
     live_dt = pd.to_datetime(live_quote["date"])
     ex_div_gap = 0.0
 
-    # 若今日有官方昨收參考價，與前一歷史交易日收盤比對以校正除息基期
     if live_quote.get("has_ref") and float(live_quote.get("Prev_Close", 0)) > 0:
         ref_prev = float(live_quote["Prev_Close"])
         prior_rows = df[df.index < live_dt]
@@ -974,11 +981,11 @@ def clear_disk_hist_cache():
 
 @st.cache_data(ttl=14400, show_spinner=False)
 def fetch_historical_base_data():
-    """分批防限流下載 200 檔歷史 K 線 ＋ 4 小時磁碟快照快取"""
+    """分批防限流下載 200 檔歷史 K 線 ＋ 四重加權指數歷史日線保底 ＋ 磁碟快照快取"""
     tw_now = datetime.datetime.now(TW_TZ)
     cache_path = f"{HIST_CACHE_PREFIX}{tw_now.strftime('%Y%m%d')}_{_get_universe_hash()}.pkl"
 
-    # 1. 優先讀取當日且符合目前觀察池指紋的磁碟快取（完整度 >= 90% 即 0.1 秒秒開）
+    # 1. 優先讀取當日且符合目前觀察池指紋的磁碟快取（完整度 >= 90% 即秒開）
     if os.path.exists(cache_path):
         try:
             with open(cache_path, "rb") as f:
@@ -1011,13 +1018,15 @@ def fetch_historical_base_data():
             if isinstance(batch_df.columns, pd.MultiIndex):
                 if t in batch_df.columns.get_level_values(0):
                     sub = batch_df[t]
+                elif t in batch_df.columns.get_level_values(-1):
+                    sub = batch_df.xs(t, axis=1, level=-1)
             elif len(target_list) == 1:
                 sub = batch_df
             cdf = clean_df(sub)
             if len(cdf) >= 64:
                 stock_hist_dict[t] = cdf
 
-    # 2. 背景啟動大盤與 0050 官方月線，主執行緒同步執行分批低併發下載（避開 Yahoo 429 限流）
+    # 2. 背景啟動大盤與 0050 官方月線，主執行緒同步執行分批低併發下載
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
         fut_taiex_list = [
             ex.submit(_fetch_one_twse_taiex_month, m) for m in month_tags
@@ -1060,6 +1069,7 @@ def fetch_historical_base_data():
     else:
         etf_twse = pd.DataFrame()
 
+    # 加權指數四重保底（證交所 MI_5MINS_HIST -> yf.download -> yf.Ticker.history -> 富果 IX0001 歷史日線）
     if len(taiex_twse) >= 60:
         taiex_base = taiex_twse
     else:
@@ -1071,6 +1081,42 @@ def fetch_historical_base_data():
             progress=False,
         )
         taiex_base = clean_df(taiex_raw)
+        if len(taiex_base) < 60:
+            try:
+                tk_hist = yf.Ticker("^TWII").history(
+                    start=start_dt, end=end_dt, auto_adjust=False
+                )
+                taiex_base = clean_df(tk_hist)
+            except Exception:
+                pass
+        if len(taiex_base) < 60 and get_fugle_api_key():
+            try:
+                f_url = (
+                    "https://api.fugle.tw/marketdata/v1.0/stock/historical/candles/IX0001"
+                    f"?from={start_dt}&to={end_dt}&fields=open,high,low,close,volume"
+                )
+                f_resp = get_fugle_session().get(
+                    f_url,
+                    headers={"X-API-KEY": get_fugle_api_key()},
+                    timeout=8.0,
+                )
+                if f_resp.status_code == 200:
+                    candles = f_resp.json().get("data", [])
+                    if candles:
+                        f_df = pd.DataFrame(candles).rename(
+                            columns={
+                                "date": "Date",
+                                "open": "Open",
+                                "high": "High",
+                                "low": "Low",
+                                "close": "Close",
+                                "volume": "Volume",
+                            }
+                        )
+                        f_df["Date"] = pd.to_datetime(f_df["Date"])
+                        taiex_base = clean_df(f_df.set_index("Date"))
+            except Exception:
+                pass
 
     if len(etf_twse) >= 60:
         etf_base = etf_twse
@@ -1083,6 +1129,14 @@ def fetch_historical_base_data():
             progress=False,
         )
         etf_base = clean_df(etf_raw)
+        if len(etf_base) < 60:
+            try:
+                etf_tk = yf.Ticker(CONFIG["etf_ticker"]).history(
+                    start=start_dt, end=end_dt, auto_adjust=False
+                )
+                etf_base = clean_df(etf_tk)
+            except Exception:
+                pass
 
     # 3. 針對少數漏網標的執行低並發退避補抓，確保完整入庫
     retry_tickers = [t for t in tickers if t not in stock_hist_dict]
@@ -1293,47 +1347,76 @@ def fetch_taifex_txf_front_month() -> dict:
     tw_now = datetime.datetime.now(TW_TZ)
     wd = tw_now.weekday()
     hhmm = tw_now.hour * 100 + tw_now.minute
-    # 週六 05:00 至週一 08:40 休市期間直接跳過
     if (wd == 5 and hhmm > 505) or wd == 6 or (wd == 0 and hhmm < 840):
         return {}
+    if (505 < hhmm < 840) or (1346 < hhmm < 1455):
+        return {}
+
+    if hhmm >= 1455 or hhmm <= 505:
+        session_order = [("1", "夜盤"), ("0", "日盤")]
+    else:
+        session_order = [("0", "日盤"), ("1", "夜盤")]
 
     headers = {
         "User-Agent": "Mozilla/5.0",
-        "Referer": "https://mis.taifex.com.tw/futures/",
+        "Content-Type": "application/json;charset=UTF-8",
+        "Referer": "https://mis.taifex.com.tw/futures/RegularSession/EquityIndices/FuturesDomestic/",
     }
     url = "https://mis.taifex.com.tw/futures/api/getQuoteList"
-    is_night = (hhmm >= 1500) or (hhmm <= 500)
-    market_type = "1" if is_night else "0"
-    payload = {
-        "MarketType": market_type,
-        "SymbolType": "F",
-        "KindID": "1",
-        "CID": "TXF",
-        "ExpireMonth": "",
-        "RowSize": "全部",
-        "PageNo": "",
-        "SortColumn": "",
-        "AscDesc": "A",
-    }
-    try:
-        resp = get_twse_session().post(url, json=payload, headers=headers, timeout=4.0)
-        if resp.status_code != 200:
-            return {}
-        data = resp.json().get("RtData", {}).get("QuoteList", [])
-        for q in data:
-            cid = str(q.get("SymbolID", "")).strip()
-            if cid.startswith("TXF") and not cid.endswith("R1") and not cid.endswith("R2"):
-                px = _parse_num(q.get("CLastPrice"))
-                ref = _parse_num(q.get("CRefPrice"))
-                if px:
+
+    def _p_txf_num(val):
+        try:
+            s = str(val).replace(",", "").strip()
+            if s in ("", "-", "--"):
+                return None
+            return float(s)
+        except Exception:
+            return None
+
+    sess = get_twse_session()
+    for m_type, session_label in session_order:
+        payload = {
+            "MarketType": m_type,
+            "SymbolType": "F",
+            "KindID": "1",
+            "CID": "TXF",
+            "ExpireMonth": "",
+            "RowSize": "全部",
+            "PageNo": "",
+            "SortColumn": "",
+            "AscDesc": "A",
+        }
+        try:
+            resp = sess.post(url, json=payload, headers=headers, timeout=3.5)
+            if resp.status_code != 200:
+                continue
+            quotes = resp.json().get("RtData", {}).get("QuoteList", [])
+            for q in quotes:
+                sym_id = str(q.get("SymbolID", "")).strip()
+                disp_name = str(q.get("DispCName", "")).strip()
+                if (
+                    not sym_id.startswith("TXF")
+                    or sym_id.endswith("-S")
+                    or "/" in sym_id
+                    or "現貨" in disp_name
+                ):
+                    continue
+                last_px = _p_txf_num(q.get("CLastPrice"))
+                ref_px = _p_txf_num(q.get("CRefPrice"))
+                diff_px = _p_txf_num(q.get("CDiff"))
+                if last_px is None and ref_px is not None:
+                    last_px = ref_px
+                if diff_px is None and last_px is not None and ref_px is not None:
+                    diff_px = last_px - ref_px
+                if last_px is not None and last_px > 0:
                     return {
-                        "name": str(q.get("DispCName") or "台指期近月").strip(),
-                        "session": "夜盤" if is_night else "日盤",
-                        "price": px,
-                        "diff": round(px - ref, 0) if ref else 0.0,
+                        "name": disp_name or "台指期近月",
+                        "session": session_label,
+                        "price": last_px,
+                        "diff": diff_px or 0.0,
                     }
-    except Exception:
-        pass
+        except Exception:
+            continue
     return {}
 
 
@@ -1811,7 +1894,6 @@ def scan_stage2_vectorized(
     bias_10 = np.where(ma10 > 0, (close_arr - ma10) / ma10, 999.0)
     bias_60 = np.where(ma60 > 0, (close_arr - ma60) / ma60, 999.0)
 
-    # 趨勢與乖離前提（準候選觀察池條件）
     cond_trend = (
         (avg_vol20 >= CONFIG["min_avg_vol_shares"])
         & (close_arr > ma5)
@@ -1824,12 +1906,10 @@ def scan_stage2_vectorized(
         & (bias_60 <= CONFIG["max_bias_60ma"])
     )
 
-    # 初始停損價 = max(近5日低點, 20MA)，對齊台股 Tick
     raw_stop = np.maximum(low_5d, ma20)
     aligned_stop = align_tw_tick_array(raw_stop, mode="floor")
     stop_dist = np.where(close_arr > 0, (close_arr - aligned_stop) / close_arr, 0.0)
 
-    # 五道完整濾網（含實體收黑、非漲跌停、停損距離 3.5% ~ 8.0%）
     cond_black_k = (close_arr < open_arr) & (chg_pct < 9.5) & (chg_pct > -9.5)
     cond_stop_ok = (stop_dist >= CONFIG["min_stop_pct"]) & (
         stop_dist <= CONFIG["max_stop_pct"]
@@ -1857,7 +1937,6 @@ def scan_stage2_vectorized(
         c_px = float(close_arr[i])
         stp_px = float(aligned_stop[i])
         rps = max(0.01, c_px - stp_px)
-        # 1R 風險股數 vs 單檔 33% 上限 vs 可動用現金取最小值
         shares_by_risk = math.floor(risk_1r / rps) if rps > 0 else 0
         cap_budget = min(max_pos_amt, float(cash_avail))
         denom = c_px * (1.0 + CONFIG["fee_rate"])
@@ -2245,6 +2324,13 @@ def render_live_monitoring_fragment(
         c_r1, c_r2 = st.columns(2)
         c_r1.metric("單筆 1R (1.25%)", f"{risk_1r:,.0f}")
         c_r2.metric("單檔上限 (33%)", f"{max_pos_amt:,.0f}")
+        actual_buy_cap = min(max_pos_amt, cash_avail)
+        cap_note = (
+            "（受限於剩餘現金）"
+            if cash_avail < max_pos_amt
+            else "（現金可買滿 33%）"
+        )
+        st.caption(f"💡 目前單檔實際可買上限：**{actual_buy_cap:,.0f} 元**{cap_note}")
 
     with sidebar_sector_lock_box.container():
         if auto_held_sectors:
@@ -2882,7 +2968,7 @@ calc_unrealized_net_pnl = snap["calc_unrealized_net_pnl"]
 unrealized_rows = snap["unrealized_rows"]
 
 st.markdown("---")
-tab1, tab2, tab3 = st.tabs(
+tab1, tab2, tab_spec = st.tabs(
     [
         "📦 庫存登記與平倉執行",
         "📊 Stage 4 帳戶損益總表與買賣交易帳本",
@@ -3121,24 +3207,37 @@ with tab2:
     else:
         st.info("尚無歷史買賣交易紀錄。")
 
-with tab3:
-    st.markdown("#### 📐 台股雙段順勢波段策略與國泰證券費率規格")
-    st.markdown(
-        """
-        * **券商手續費與證交稅率**：
-          * 買進／賣出手續費：`成交金額 × 0.1425% × 0.28（國泰電子下單 2.8 折）`，單筆最低 `1 元`（無條件捨去）。
-          * 賣出證券交易稅：一般上市櫃個股 `0.3%`、ETF（如 `0050`）`0.1%`（無條件捨去）。
-        * **大盤多空開關（Regime Filter）**：
-          * 加權指數同時站上 `5MA`、`10MA`、`20MA` 且 `5MA > 10MA` 時開啟綠燈，允許執行第二階段個股開倉。
-          * 紅燈關閉時全面禁止新開個股倉位；僅在帳戶完全空手且大盤觸發破底翻（訊號 A 或訊號 B）時啟用第一階段 `0050` 代打（標準 `80%` 配置，若停損距 `> 5%` 則自動降載）。
-        * **第二階段個股五道濾網與部位控管**：
-          * **趨勢與量能**：20 日均量 `>= 800 張`、站上 `5/10/20/60MA`、`5MA > 10MA` 且 `20MA > 5 個交易日前 20MA`（月線翻揚）。
-          * **乖離限制**：`10MA 乖離 <= 6%` 且 `60MA 乖離 <= 25%`。
-          * **進場 K 線**：尾盤確認為**實體黑 K**（`收盤價 < 開盤價`）且非漲跌停鎖死。
-          * **初始停損與倉位**：`初始停損 = max(近 5 日最低點, 20MA)`（對齊台股升降單位），停損距離必須介於 `3.5% ~ 8.0%`；單筆最大虧損鎖定總淨值 `1R = 1.25%`，單檔資金上限 `33%`，每日限新開 `1` 倉、同細分族群限持 `1` 檔。
-        * **第三階段動態出場與移動停利**：
-          * **未達 +1R 前**：嚴守鎖定初始停損價。
-          * **達 +1R 後**：若跌破 `5MA` 則出一半鎖利，剩餘半倉次日盤前掛 `+0.5% 含稅保本智慧單`並改守 `10MA`；若達 `+1R` 後直接跌破 `10MA` 則全數出清。
-          * **達 +2R 後**：剩餘半倉移動停利上移至 `20MA（月線）` 抱波段。
-        """
+with tab_spec:
+    render_stage_header(
+        "📘 策略風控參數與國泰證券費率規格表",
+        "系統內建風控常數與每日 13:15 尾盤執行紀律",
     )
+    sp_c1, sp_c2 = st.columns(2)
+    with sp_c1:
+        st.markdown("##### 🛡️ 資金風控與濾網參數")
+        st.table(
+            pd.DataFrame(
+                [
+                    {"參數項目": "單筆最大風險 (1R)", "系統設定值": "帳戶總淨值 × 1.25%"},
+                    {"參數項目": "單檔資金上限", "系統設定值": "帳戶總淨值 × 33.0%（最多約 3~4 檔）"},
+                    {"參數項目": "開倉與分散鐵律", "系統設定值": "每日限新開 1 倉 ＋ 同細分族群限持 1 檔"},
+                    {"參數項目": "20日均量流動性門檻", "系統設定值": ">= 800 張（800,000 股）"},
+                    {"參數項目": "均線乖離率上限", "系統設定值": "10MA 乖離 <= 6.0% ｜ 60MA 乖離 <= 25.0%"},
+                    {"參數項目": "初始停損距離區間", "系統設定值": "3.5% ～ 8.0%（進場時鎖定 max(5日低點, 20MA)）"},
+                ]
+            )
+        )
+    with sp_c2:
+        st.markdown("##### 💳 國泰證券 2.8 折交易稅費規格")
+        st.table(
+            pd.DataFrame(
+                [
+                    {"費用項目": "電子下單手續費率", "系統設定值": "0.1425% × 2.8 折（約 0.0399%，最低 1 元）"},
+                    {"費用項目": "一般個股證交稅", "系統設定值": "0.3%（賣出時無條件捨去至整數元）"},
+                    {"費用項目": "ETF 證交稅 (0050)", "系統設定值": "0.1%（賣出時無條件捨去至整數元）"},
+                    {"費用項目": "雙邊稅費風險緩衝", "系統設定值": "買進價 × 0.38%（預先納入 1R 股數計算）"},
+                    {"參數項目": "保本智慧單基準", "系統設定值": "max(含稅損益兩平價, 買進均價 × 1.005)"},
+                    {"費用項目": "Stage 1 0050 配置", "系統設定值": "標準 80%（停損距 > 5% 自動降載至 <= 48%）"},
+                ]
+            )
+        )
