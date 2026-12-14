@@ -30,9 +30,10 @@ urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 ### ==========================================================
 ### 0. 試用版控管與安全隔離設定
 ### ==========================================================
-APP_VERSION = "v7.0-Pro-Lite"
+APP_VERSION = "v7.2-Pro-Lite"
 TRIAL_MODE = True
-TRIAL_PASSCODE = "VIP888"  # 設為 "" 則免密碼直接進入；亦優先讀取 Secrets / 環境變數 TRIAL_PASSCODE
+TRIAL_PASSCODE = "VIP888"   # 建議於部署平台 Secrets 設定 TRIAL_PASSCODE 覆蓋此預設值
+ADMIN_PASSCODE = ""         # 選填：於 Secrets 設定 ADMIN_PASSCODE 可解鎖全域快取重載按鈕
 TRIAL_EXPIRE_DATE = datetime.date(2026, 12, 31)  # 試用截止日期（台灣時間）
 TRIAL_DEFAULT_CASH = 500000  # 試用者預設模擬本金
 
@@ -50,7 +51,7 @@ def get_twse_session() -> requests.Session:
         sess.verify = False
         retry_cfg = Retry(
             total=2,
-            backoff_factor=0.25,
+            backoff_factor=0.3,
             status_forcelist=[429, 500, 502, 503, 504],
             allowed_methods=["GET", "POST"],
         )
@@ -66,10 +67,10 @@ def get_twse_session() -> requests.Session:
 
 
 ### ==========================================================
-### 1. 網頁基本設定與策略常數（國泰證券 2.8 折精準費率｜對齊 v5.1）
+### 1. 網頁基本設定與策略常數（國泰證券 2.8 折精準費率）
 ### ==========================================================
 st.set_page_config(
-    page_title="台股量化波段交易終端 v7.0 Pro [精簡試用版]",
+    page_title="台股量化波段交易終端 v7.2 Pro [精簡試用版]",
     page_icon="🧪",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -446,14 +447,14 @@ def render_stage_header(title: str, tag: str = ""):
 ### ==========================================================
 ### 2.5 試用版權限閘門與模擬庫存沙盒
 ### ==========================================================
-def _get_effective_passcode() -> str:
+def _get_secret_or_env(key: str, default: str = "") -> str:
     try:
-        if "TRIAL_PASSCODE" in st.secrets:
-            return str(st.secrets["TRIAL_PASSCODE"]).strip()
+        if key in st.secrets:
+            return str(st.secrets[key]).strip()
     except Exception:
         pass
-    env_code = os.environ.get("TRIAL_PASSCODE", "").strip()
-    return env_code if env_code else TRIAL_PASSCODE
+    env_val = os.environ.get(key, "").strip()
+    return env_val if env_val else default
 
 
 def check_trial_access() -> bool:
@@ -469,8 +470,10 @@ def check_trial_access() -> bool:
         )
         return False
 
-    active_pwd = _get_effective_passcode()
-    if active_pwd:
+    active_pwd = _get_secret_or_env("TRIAL_PASSCODE", TRIAL_PASSCODE)
+    admin_pwd = _get_secret_or_env("ADMIN_PASSCODE", ADMIN_PASSCODE)
+
+    if active_pwd or admin_pwd:
         if not st.session_state.get("trial_authenticated", False):
             _, mid_c, _ = st.columns([1, 2, 1])
             with mid_c:
@@ -498,8 +501,14 @@ def check_trial_access() -> bool:
                         type="primary",
                     )
                 if ok_btn:
-                    if pwd_in.strip() == active_pwd:
+                    typed = pwd_in.strip()
+                    if admin_pwd and typed == admin_pwd:
                         st.session_state["trial_authenticated"] = True
+                        st.session_state["is_admin"] = True
+                        st.rerun()
+                    elif active_pwd and typed == active_pwd:
+                        st.session_state["trial_authenticated"] = True
+                        st.session_state["is_admin"] = False
                         st.rerun()
                     else:
                         st.error("❌ 通行碼錯誤，請確認大小寫後重試。")
@@ -507,8 +516,8 @@ def check_trial_access() -> bool:
 
     st.info(
         f"🧪 **精簡試用版（{APP_VERSION}｜測試期限至 {TRIAL_EXPIRE_DATE}）**："
-        "您的資金與庫存僅暫存於**目前瀏覽器分頁**（可使用左側沙盒匯出 JSON 備份），"
-        "亦可一鍵載入擬真測試庫存體驗 Stage 3 出場決策。"
+        "您的資金與庫存僅暫存於**目前瀏覽器分頁**（可於左側匯出 JSON 備份防重整遺失），"
+        "或點擊左側「🧪 試用模擬庫存沙盒」一鍵載入擬真測試庫存體驗 Stage 3 出場決策。"
     )
     return True
 
@@ -520,7 +529,6 @@ def build_trial_demo_portfolio(
     demo_cash = TRIAL_DEFAULT_CASH
     holdings = []
 
-    # 1. 台積電 (2330)：8 個交易日前進場（已鎖停損、含零股）
     df_2330 = stock_hist_dict.get("2330.TW")
     if df_2330 is not None and len(df_2330) >= 15:
         idx_1 = -8
@@ -545,7 +553,6 @@ def build_trial_demo_portfolio(
             "已減碼": False,
         })
 
-    # 2. 鴻海 (2317)：5 個交易日前進場（初始停損設為 0 測試自動補算）
     df_2317 = stock_hist_dict.get("2317.TW")
     if df_2317 is not None and len(df_2317) >= 10:
         idx_2 = -5
@@ -561,7 +568,6 @@ def build_trial_demo_portfolio(
             "已減碼": False,
         })
 
-    # 3. 聯發科 (2454)：10 個交易日前進場（模擬已減碼一半、啟動保本單與 +2R 移動停利）
     df_2454 = stock_hist_dict.get("2454.TW")
     if df_2454 is not None and len(df_2454) >= 15:
         idx_3 = -10
@@ -578,7 +584,6 @@ def build_trial_demo_portfolio(
             "已減碼": True,
         })
 
-    # 4. 非觀察池測試標的：華南金 (2880) 驗證觀察池外即時市價抓取與保底停損
     holdings.append({
         "代號": "2880",
         "買進均價": 26.50,
@@ -654,7 +659,7 @@ def _parse_roc_date(roc_str: str):
 
 
 def normalize_date_str(raw_dt) -> str:
-    """標準化西元／民國／斜線日期為 YYYY-MM-DD，防止格式差異繞過風控"""
+    """標準化西元／民國／斜線日期為 YYYY-MM-DD"""
     s = str(raw_dt or "").strip()
     if not s or s in ("None", "nan", "NaT"):
         return ""
@@ -860,10 +865,7 @@ if "saved_holdings" not in st.session_state:
     st.session_state["saved_holdings"] = []
 if "editor_version" not in st.session_state:
     st.session_state["editor_version"] = 0
-if "import_version" not in st.session_state:
-    st.session_state["import_version"] = 0
 
-# 消耗沙盒重置寫入的 _pending_base_cash，確保側邊欄輸入框同步更新
 if "_pending_base_cash" in st.session_state:
     pending_cash = int(st.session_state.pop("_pending_base_cash"))
     st.session_state["saved_base_cash"] = pending_cash
@@ -875,7 +877,7 @@ elif "base_cash_widget" not in st.session_state:
 
 
 ### ==========================================================
-### 5. 雙引擎數據核心：磁碟快取 ＋ 多源即時行情 ＋ NumPy 向量化掃描
+### 5. 雙引擎數據核心：磁碟快取 ＋ 多源即時／盤後補齊 ＋ NumPy 向量化掃描
 ### ==========================================================
 def clean_df(df: pd.DataFrame) -> pd.DataFrame:
     if df is None or df.empty:
@@ -954,7 +956,7 @@ def _fetch_one_twse_taiex_month(m_tag: str) -> list:
         f"MI_5MINS_HIST?date={m_tag}&response=json"
     )
     try:
-        resp = get_twse_session().get(url, headers=headers, timeout=5)
+        resp = get_twse_session().get(url, headers=headers, timeout=6)
         if resp.status_code != 200:
             return rows
         payload = resp.json()
@@ -993,7 +995,7 @@ def _fetch_one_twse_stock_month(stock_no: str, m_tag: str) -> list:
         f"STOCK_DAY?date={m_tag}&stockNo={stock_no}&response=json"
     )
     try:
-        resp = get_twse_session().get(url, headers=headers, timeout=5)
+        resp = get_twse_session().get(url, headers=headers, timeout=6)
         if resp.status_code != 200:
             return rows
         payload = resp.json()
@@ -1023,16 +1025,15 @@ def _fetch_one_twse_stock_month(stock_no: str, m_tag: str) -> list:
 
 
 def _build_universe_vectors(stock_hist_dict: dict) -> dict:
-    """將 200 檔歷史日線預聚合為 NumPy 一維陣列供毫秒級向量化掃描（含最後交易日開盤/高低價）"""
+    """將 200 檔歷史日線預聚合為 NumPy 一維陣列供毫秒級向量化掃描（含最後一日開盤價與日期）"""
     tickers = list(stock_hist_dict.keys())
     n = len(tickers)
     codes = np.array([strip_suffix(t) for t in tickers], dtype=object)
     names = np.array([STOCK_UNIVERSE[t][0] for t in tickers], dtype=object)
     sectors = np.array([STOCK_UNIVERSE[t][1] for t in tickers], dtype=object)
+    hist_dates = np.empty(n, dtype=object)
 
     open_arr = np.zeros(n, dtype=np.float64)
-    high_arr = np.zeros(n, dtype=np.float64)
-    low_arr = np.zeros(n, dtype=np.float64)
     close_arr = np.zeros(n, dtype=np.float64)
     prev_close_arr = np.zeros(n, dtype=np.float64)
     ma5_arr = np.zeros(n, dtype=np.float64)
@@ -1047,14 +1048,12 @@ def _build_universe_vectors(stock_hist_dict: dict) -> dict:
     for i, t in enumerate(tickers):
         df = stock_hist_dict[t]
         o = df["Open"].to_numpy(dtype=np.float64)
-        h = df["High"].to_numpy(dtype=np.float64)
-        l = df["Low"].to_numpy(dtype=np.float64)
         c = df["Close"].to_numpy(dtype=np.float64)
+        l = df["Low"].to_numpy(dtype=np.float64)
         v = df["Volume"].to_numpy(dtype=np.float64)
 
+        hist_dates[i] = df.index[-1].strftime("%Y-%m-%d")
         open_arr[i] = float(o[-1])
-        high_arr[i] = float(h[-1])
-        low_arr[i] = float(l[-1])
         close_arr[i] = float(c[-1])
         prev_close_arr[i] = float(c[-2]) if len(c) >= 2 else float(c[-1])
         ma5_arr[i] = float(np.mean(c[-5:]))
@@ -1075,9 +1074,8 @@ def _build_universe_vectors(stock_hist_dict: dict) -> dict:
         "codes": codes,
         "names": names,
         "sectors": sectors,
+        "hist_dates": hist_dates,
         "open": open_arr,
-        "high": high_arr,
-        "low": low_arr,
         "close": close_arr,
         "prev_close": prev_close_arr,
         "ma5": ma5_arr,
@@ -1116,20 +1114,6 @@ def fetch_historical_base_data():
                 and not cached_pkg[0].empty
                 and len(cached_pkg[2]) >= int(TOTAL_UNIVERSE * 0.9)
             ):
-                # 兼容舊版快取缺少 open/high/low 向量欄位時自動補建
-                if (
-                    not isinstance(cached_pkg[3], dict)
-                    or "open" not in cached_pkg[3]
-                ):
-                    rebuilt_vec = _build_universe_vectors(cached_pkg[2])
-                    cached_pkg = (
-                        cached_pkg[0],
-                        cached_pkg[1],
-                        cached_pkg[2],
-                        rebuilt_vec,
-                        cached_pkg[4],
-                        cached_pkg[5],
-                    )
                 return cached_pkg
         except Exception:
             pass
@@ -1290,7 +1274,7 @@ def _fetch_twse_mi_index_fallback() -> dict:
         "MI_INDEX?response=json&type=ALLBUT0999"
     )
     try:
-        resp = get_twse_session().get(url, headers=headers, timeout=10)
+        resp = get_twse_session().get(url, headers=headers, timeout=15)
         if resp.status_code != 200:
             return part
         payload = resp.json()
@@ -1364,10 +1348,73 @@ def _fetch_twse_mi_index_fallback() -> dict:
     return part
 
 
+def _fetch_tpex_web_quotes_fallback() -> dict:
+    """櫃買中心官網盤後行情 JSON 備援端點（當 OpenAPI 逾時或失敗時自動接手）"""
+    part = {}
+    headers = {
+        "User-Agent": "Mozilla/5.0",
+        "Referer": "https://www.tpex.org.tw/",
+    }
+    url = (
+        "https://www.tpex.org.tw/web/stock/aftertrading/"
+        "daily_close_quotes/stk_quote_result.php?l=zh-tw&o=json"
+    )
+    try:
+        resp = get_twse_session().get(url, headers=headers, timeout=15)
+        if resp.status_code != 200:
+            return part
+        payload = resp.json()
+        raw_dt = payload.get("reportDate") or payload.get("date") or ""
+        dt = _parse_roc_date(raw_dt)
+        if not dt:
+            return part
+        dt_str = dt.strftime("%Y-%m-%d")
+
+        rows = payload.get("aaData") or []
+        if not rows and isinstance(payload.get("tables"), list):
+            for tbl in payload["tables"]:
+                if tbl.get("data"):
+                    rows = tbl["data"]
+                    break
+
+        for row in rows:
+            if not isinstance(row, list) or len(row) < 8:
+                continue
+            code = str(row[0]).strip()
+            if not code or len(code) > 6:
+                continue
+            c = _parse_num(row[2])
+            if not c or c <= 0:
+                continue
+            chg_val = _parse_signed_change(row[3])
+            o = _parse_num(row[4]) or c
+            h = _parse_num(row[5]) or c
+            l = _parse_num(row[6]) or c
+            vol = _parse_num(row[7]) or 0.0
+            prev_c = (
+                round(c - chg_val, 4)
+                if (chg_val is not None and (c - chg_val) > 0)
+                else c
+            )
+            part[code] = {
+                "name": str(row[1]).strip(),
+                "date": dt_str,
+                "time": "13:30:00",
+                "open": o,
+                "high": max(h, c, o),
+                "low": min(l, c, o),
+                "price": c,
+                "prev_close": prev_c,
+                "volume": vol,
+            }
+    except Exception:
+        pass
+    return part
+
+
 @st.cache_data(ttl=1800, show_spinner=False)
-def _fetch_all_official_eod_raw() -> dict:
-    """無參數快取全市場證交所＋櫃買中心官方 OpenAPI 收盤快照"""
-    eod_map = {}
+def _fetch_all_official_eod_raw() -> tuple:
+    """無參數快取全市場證交所＋櫃買中心官方收盤快照，並回傳 (eod_map, tse_cnt, otc_cnt)"""
     headers = {
         "User-Agent": "Mozilla/5.0",
         "Referer": "https://www.twse.com.tw/",
@@ -1379,7 +1426,7 @@ def _fetch_all_official_eod_raw() -> dict:
             resp = get_twse_session().get(
                 "https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL",
                 headers=headers,
-                timeout=10,
+                timeout=15,
             )
             if resp.status_code == 200:
                 for row in resp.json():
@@ -1417,7 +1464,7 @@ def _fetch_all_official_eod_raw() -> dict:
         except Exception:
             pass
 
-        if len(part) < 500:
+        if len(part) < 800:
             mi_part = _fetch_twse_mi_index_fallback()
             for k_m, v_m in mi_part.items():
                 if k_m not in part:
@@ -1430,61 +1477,70 @@ def _fetch_all_official_eod_raw() -> dict:
             resp = get_twse_session().get(
                 "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes",
                 headers=headers,
-                timeout=10,
+                timeout=15,
             )
-            if resp.status_code != 200:
-                return part
-            for row in resp.json():
-                code = str(row.get("SecuritiesCompanyCode", "")).strip()
-                if not code:
-                    continue
-                dt = _parse_roc_date(row.get("Date", ""))
-                c = _parse_num(row.get("Close"))
-                o = _parse_num(row.get("Open")) or c
-                h = _parse_num(row.get("High")) or c
-                l = _parse_num(row.get("Low")) or c
-                vol = _parse_num(row.get("TradingShares")) or 0.0
-                chg_val = _parse_signed_change(row.get("Change"))
-                prev_c = (
-                    round(c - chg_val, 4)
-                    if (
-                        c is not None
-                        and chg_val is not None
-                        and (c - chg_val) > 0
+            if resp.status_code == 200:
+                for row in resp.json():
+                    code = str(row.get("SecuritiesCompanyCode", "")).strip()
+                    if not code:
+                        continue
+                    dt = _parse_roc_date(row.get("Date", ""))
+                    c = _parse_num(row.get("Close"))
+                    o = _parse_num(row.get("Open")) or c
+                    h = _parse_num(row.get("High")) or c
+                    l = _parse_num(row.get("Low")) or c
+                    vol = _parse_num(row.get("TradingShares")) or 0.0
+                    chg_val = _parse_signed_change(row.get("Change"))
+                    prev_c = (
+                        round(c - chg_val, 4)
+                        if (
+                            c is not None
+                            and chg_val is not None
+                            and (c - chg_val) > 0
+                        )
+                        else c
                     )
-                    else c
-                )
-                if dt and c and c > 0:
-                    part[code] = {
-                        "name": str(row.get("CompanyName", "")).strip(),
-                        "date": dt.strftime("%Y-%m-%d"),
-                        "time": "13:30:00",
-                        "open": o,
-                        "high": max(h, c, o),
-                        "low": min(l, c, o),
-                        "price": c,
-                        "prev_close": prev_c,
-                        "volume": vol,
-                    }
+                    if dt and c and c > 0:
+                        part[code] = {
+                            "name": str(row.get("CompanyName", "")).strip(),
+                            "date": dt.strftime("%Y-%m-%d"),
+                            "time": "13:30:00",
+                            "open": o,
+                            "high": max(h, c, o),
+                            "low": min(l, c, o),
+                            "price": c,
+                            "prev_close": prev_c,
+                            "volume": vol,
+                        }
         except Exception:
             pass
+
+        if len(part) < 600:
+            web_part = _fetch_tpex_web_quotes_fallback()
+            for k_w, v_w in web_part.items():
+                if k_w not in part:
+                    part[k_w] = v_w
         return part
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
         f_tse = ex.submit(_fetch_twse_eod)
         f_otc = ex.submit(_fetch_tpex_eod)
-        eod_map.update(f_tse.result())
-        eod_map.update(f_otc.result())
+        tse_map = f_tse.result()
+        otc_map = f_otc.result()
 
-    return eod_map
+    eod_map = {}
+    eod_map.update(tse_map)
+    eod_map.update(otc_map)
+    return eod_map, len(tse_map), len(otc_map)
 
 
 @st.cache_data(ttl=25, show_spinner=False)
 def _fetch_all_official_eod_safe() -> dict:
-    res = _fetch_all_official_eod_raw()
-    if len(res) < 1000:
+    """分別驗證上市與上櫃完整度，避免單邊逾時被快取鎖死"""
+    eod_map, tse_cnt, otc_cnt = _fetch_all_official_eod_raw()
+    if tse_cnt < 800 or otc_cnt < 600:
         _fetch_all_official_eod_raw.clear()
-    return res
+    return eod_map
 
 
 def fetch_official_eod_snapshot(target_codes_tuple: tuple) -> dict:
@@ -1496,7 +1552,7 @@ def fetch_official_eod_snapshot(target_codes_tuple: tuple) -> dict:
 def fetch_twse_realtime_quotes_parallel(
     extra_codes_tuple: tuple = (), index_only: bool = False
 ) -> dict:
-    """證交所／櫃買中心 MIS 單波全並行即時盤價（修正上櫃 .two 頻道與漲跌停委買賣補齊）"""
+    """證交所／櫃買中心 MIS 單波全並行即時盤價（每批 45 檔防逾時）"""
     if index_only:
         batches = ["tse_t00.tw"]
     else:
@@ -1519,8 +1575,8 @@ def fetch_twse_realtime_quotes_parallel(
 
         channels = sorted(list(set(channels)))
         batches = [
-            "|".join(channels[i : i + 70])
-            for i in range(0, len(channels), 70)
+            "|".join(channels[i : i + 45])
+            for i in range(0, len(channels), 45)
         ]
 
     headers = {
@@ -1538,7 +1594,7 @@ def fetch_twse_realtime_quotes_parallel(
     def _query_one_batch(idx_and_batch: tuple) -> dict:
         b_idx, batch_str = idx_and_batch
         if b_idx > 0:
-            time.sleep(0.08 * b_idx)
+            time.sleep(0.06 * b_idx)
         res = {}
         ts_ms = int(time.time() * 1000)
         url = (
@@ -1547,7 +1603,7 @@ def fetch_twse_realtime_quotes_parallel(
         )
         sess = get_twse_session()
         try:
-            resp = sess.get(url, headers=headers, timeout=4.5)
+            resp = sess.get(url, headers=headers, timeout=7.5)
             if resp.status_code != 200:
                 return res
             payload = resp.json()
@@ -1604,11 +1660,73 @@ def fetch_twse_realtime_quotes_parallel(
         return res
 
     live_map = {}
-    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as executor:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as executor:
         for partial_map in executor.map(_query_one_batch, enumerate(batches)):
             live_map.update(partial_map)
 
     return live_map
+
+
+@st.cache_data(ttl=25, show_spinner=False)
+def _fetch_yf_5d_backfill(missing_yf_tuple: tuple) -> dict:
+    """當官方端點在雲端有少數缺漏時，使用 Yahoo Finance 5 日線做最終補洞"""
+    out = {}
+    if not missing_yf_tuple:
+        return out
+    tickers = list(missing_yf_tuple)[:80]
+    try:
+        raw = yf.download(
+            tickers,
+            period="5d",
+            interval="1d",
+            group_by="ticker",
+            auto_adjust=False,
+            progress=False,
+            threads=True,
+        )
+        if raw is None or raw.empty:
+            return out
+        for t in tickers:
+            sub = pd.DataFrame()
+            if isinstance(raw.columns, pd.MultiIndex):
+                if t in raw.columns.get_level_values(0):
+                    sub = raw[t]
+            elif len(tickers) == 1:
+                sub = raw
+            cdf = clean_df(sub)
+            if cdf.empty:
+                continue
+            last_r = cdf.iloc[-1]
+            prev_r = cdf.iloc[-2] if len(cdf) >= 2 else last_r
+            c_code = strip_suffix(t)
+            out[c_code] = {
+                "name": UNIVERSE_NAME_MAP.get(c_code, ""),
+                "date": cdf.index[-1].strftime("%Y-%m-%d"),
+                "time": "13:30:00",
+                "open": float(last_r["Open"]),
+                "high": float(last_r["High"]),
+                "low": float(last_r["Low"]),
+                "price": float(last_r["Close"]),
+                "prev_close": float(prev_r["Close"]),
+                "volume": float(last_r["Volume"]),
+            }
+    except Exception:
+        pass
+    return out
+
+
+def _merge_newer_quotes(base_map: dict, incoming_map: dict):
+    """僅在 incoming 日期較新（或同日但原資料無即時時間）時覆蓋，防止舊資料蓋掉新資料"""
+    for k, v in incoming_map.items():
+        if not v or float(v.get("price", 0.0) or 0.0) <= 0:
+            continue
+        if k not in base_map:
+            base_map[k] = v
+            continue
+        old_dt = normalize_date_str(base_map[k].get("date", ""))
+        new_dt = normalize_date_str(v.get("date", ""))
+        if new_dt > old_dt:
+            base_map[k] = v
 
 
 def fetch_taifex_txf_front_month() -> dict:
@@ -1661,7 +1779,7 @@ def fetch_taifex_txf_front_month() -> dict:
             "AscDesc": "A",
         }
         try:
-            resp = sess.post(url, json=payload, headers=headers, timeout=3.5)
+            resp = sess.post(url, json=payload, headers=headers, timeout=4.0)
             if resp.status_code != 200:
                 continue
             data = resp.json()
@@ -1710,10 +1828,11 @@ def fetch_taifex_txf_front_month() -> dict:
 
 @st.cache_data(ttl=8, show_spinner=False)
 def fetch_realtime_quotes_cached(extra_codes_tuple: tuple = ()) -> tuple:
-    """8 秒短快取免費多源即時／收盤報價整合引擎"""
+    """8 秒短快取免費多源即時／收盤報價整合引擎（日期較新者優先＋缺漏補洞）"""
+    code_to_yf = {strip_suffix(t): t for t in STOCK_UNIVERSE}
     target_codes = (
         {"0050"}
-        | {strip_suffix(t) for t in STOCK_UNIVERSE}
+        | set(code_to_yf.keys())
         | {strip_suffix(c) for c in extra_codes_tuple if c}
     )
 
@@ -1726,26 +1845,42 @@ def fetch_realtime_quotes_cached(extra_codes_tuple: tuple = ()) -> tuple:
     quote_mode_label = "證交所／櫃買官方收盤"
 
     if not is_off_hours:
-        live_map = fetch_twse_realtime_quotes_parallel(extra_codes_tuple)
+        mis_live = fetch_twse_realtime_quotes_parallel(extra_codes_tuple)
+        _merge_newer_quotes(live_map, mis_live)
         if live_map:
             quote_mode_label = "證交所／櫃買即時盤價"
 
-    still_missing = target_codes - set(live_map.keys())
-    if still_missing:
+        # 若盤中有部分批次回應較慢，先用官方收盤補位，但絕不蓋掉今日新報價
         eod_map = fetch_official_eod_snapshot(tuple(sorted(target_codes)))
-        for k_e, v_e in eod_map.items():
-            if k_e not in live_map:
-                live_map[k_e] = v_e
+        _merge_newer_quotes(live_map, eod_map)
+    else:
+        # 盤後／夜間／開盤前：同時比對官方 EOD 與 MIS 盤後殘留，永遠保留日期較新者
+        eod_map = fetch_official_eod_snapshot(tuple(sorted(target_codes)))
+        _merge_newer_quotes(live_map, eod_map)
 
-    final_missing = target_codes - set(live_map.keys())
-    if is_off_hours and (final_missing or "^TWII" not in live_map):
         mis_backup = fetch_twse_realtime_quotes_parallel(
-            extra_codes_tuple,
-            index_only=(len(final_missing) == 0),
+            extra_codes_tuple, index_only=False
         )
-        for k_m, v_m in mis_backup.items():
-            if k_m not in live_map:
-                live_map[k_m] = v_m
+        _merge_newer_quotes(live_map, mis_backup)
+
+    # 檢查是否有觀察池個股日期落後於全市場最新日期或完全缺漏，若有則用 Yahoo 5日線補齊
+    all_dates = [
+        normalize_date_str(v.get("date", ""))
+        for v in live_map.values()
+        if normalize_date_str(v.get("date", ""))
+    ]
+    freshest_dt = max(all_dates) if all_dates else ""
+
+    stale_or_missing_yf = []
+    for c_code, yf_sym in code_to_yf.items():
+        q_item = live_map.get(c_code)
+        q_dt = normalize_date_str(q_item.get("date", "")) if q_item else ""
+        if (not q_item) or (freshest_dt and q_dt < freshest_dt):
+            stale_or_missing_yf.append(yf_sym)
+
+    if stale_or_missing_yf:
+        yf_fill = _fetch_yf_5d_backfill(tuple(sorted(stale_or_missing_yf)))
+        _merge_newer_quotes(live_map, yf_fill)
 
     return live_map, quote_mode_label
 
@@ -1756,7 +1891,6 @@ def scan_stage2_vectorized(
     live_map: dict,
     latest_dt_ts: pd.Timestamp,
     held_sectors: list,
-    opened_today: bool,
     kw_filter: str,
     sec_filter: str,
     only_open_sec: bool,
@@ -1764,24 +1898,30 @@ def scan_stage2_vectorized(
     max_pos_amt: float,
     cash_avail: int,
 ) -> tuple:
-    """NumPy 一維向量化極速掃描 200 檔五道濾網（對齊 v5.1 含 3.5%~8% 停損距與開盤價 fallback）"""
-    if not isinstance(vec, dict) or "open" not in vec or "prev_close" not in vec:
+    """NumPy 一維向量化掃描 200 檔六道濾網（含 3.5%~8% 停損距、開盤價 fallback 與報價日期追蹤）"""
+    if (
+        not isinstance(vec, dict)
+        or "open" not in vec
+        or "prev_close" not in vec
+        or "hist_dates" not in vec
+    ):
         vec = _build_universe_vectors(stock_hist_dict)
 
     n = len(vec["codes"])
     if n == 0:
-        return [], [], 0, 0
+        return [], [], 0, 0, "", 0
 
     codes = vec["codes"]
     names = vec["names"]
     sectors = vec["sectors"]
+    hist_dates = vec["hist_dates"]
 
-    # 使用歷史最後一交易日真實開/高/低/收作為 fallback，避免報價逾時誤判黑K
     open_arr = vec["open"].copy()
-    high_arr = vec["high"].copy()
-    low_arr = vec["low"].copy()
+    high_arr = vec["close"].copy()
+    low_arr = vec["close"].copy()
     close_arr = vec["close"].copy()
     prev_arr = vec["prev_close"].copy()
+    quote_dt_arr = hist_dates.copy()
 
     latest_date_str = latest_dt_ts.strftime("%Y-%m-%d")
     ma5_arr = vec["ma5"].copy()
@@ -1797,21 +1937,34 @@ def scan_stage2_vectorized(
         q = live_map.get(c_str)
         if not q:
             continue
-        p_now = float(q.get("price", 0.0))
+        p_now = float(q.get("price", 0.0) or 0.0)
         if p_now <= 0:
             continue
-        o_now = float(q.get("open", p_now))
-        h_now = float(q.get("high", p_now))
-        l_now = float(q.get("low", p_now))
-        pc_now = float(q.get("prev_close", prev_arr[i]))
+
         q_dt = normalize_date_str(q.get("date", ""))
+        h_dt = str(hist_dates[i])
+        # 若 live_map 日期比歷史 K 線最後一日還舊，不以舊價覆蓋新歷史價
+        if q_dt and h_dt and q_dt < h_dt:
+            continue
+
+        raw_o = float(q.get("open", 0.0) or 0.0)
+        o_now = (
+            raw_o
+            if raw_o > 0
+            else (open_arr[i] if open_arr[i] > 0 else p_now)
+        )
+        h_now = float(q.get("high", p_now) or p_now)
+        l_now = float(q.get("low", p_now) or p_now)
+        pc_now = float(q.get("prev_close", prev_arr[i]) or prev_arr[i])
 
         open_arr[i] = o_now
-        high_arr[i] = h_now
-        low_arr[i] = l_now
+        high_arr[i] = max(h_now, p_now, o_now)
+        low_arr[i] = min(l_now, p_now, o_now)
         close_arr[i] = p_now
         if pc_now > 0:
             prev_arr[i] = pc_now
+        if q_dt:
+            quote_dt_arr[i] = q_dt
 
         yf_sym = (
             f"{c_str}.TW"
@@ -1824,12 +1977,12 @@ def scan_stage2_vectorized(
             l_hist = df_s["Low"].to_numpy(dtype=np.float64)
             if q_dt and q_dt > latest_date_str:
                 c_ext = np.append(c_hist, p_now)
-                l_ext = np.append(l_hist, l_now)
+                l_ext = np.append(l_hist, low_arr[i])
             else:
                 c_ext = c_hist.copy()
                 l_ext = l_hist.copy()
                 c_ext[-1] = p_now
-                l_ext[-1] = min(l_ext[-1], l_now)
+                l_ext[-1] = min(l_ext[-1], low_arr[i])
             ma5_arr[i] = float(np.mean(c_ext[-5:]))
             ma10_arr[i] = float(np.mean(c_ext[-10:]))
             ma20_arr[i] = float(np.mean(c_ext[-20:]))
@@ -1842,6 +1995,11 @@ def scan_stage2_vectorized(
             roc20_arr[i] = (
                 (p_now - c20_ref) / c20_ref if c20_ref > 0 else 0.0
             )
+
+    freshest_universe_dt = max(str(d) for d in quote_dt_arr if d)
+    fresh_count = sum(
+        1 for d in quote_dt_arr if str(d) == freshest_universe_dt
+    )
 
     # 濾網 1：站穩四線多頭 (Close > 5MA, 10MA, 20MA, 60MA 且 5MA > 10MA)
     f1_trend = (
@@ -1867,18 +2025,18 @@ def scan_stage2_vectorized(
     not_limit_locked = (chg_pct < 0.095) & (chg_pct > -0.095)
     f5_entry = is_black_k & not_limit_locked
 
-    # 濾網 6（v5.1 硬性風控）：初始停損價 = max(5日低點, 20MA)，且停損距須落在 3.5% ~ 8.0%
+    # 濾網 6：初始停損價 max(5日低, 20MA) 且停損距離強制落在 3.5% ~ 8.0%
     raw_stop = np.maximum(low5_arr, ma20_arr)
     aligned_stop = align_tw_tick_array(raw_stop, mode="floor")
     stop_dist = np.where(
         close_arr > 0, (close_arr - aligned_stop) / close_arr, 0.0
     )
-    f6_stop_range = (stop_dist >= CONFIG["min_stop_pct"]) & (
+    f_stop_ok = (stop_dist >= CONFIG["min_stop_pct"]) & (
         stop_dist <= CONFIG["max_stop_pct"]
     )
 
     pass_all_mask = (
-        f1_trend & f2_slope & f3_vol & f4_bias & f5_entry & f6_stop_range
+        f1_trend & f2_slope & f3_vol & f4_bias & f5_entry & f_stop_ok
     )
     core_ok_mask = f1_trend & f2_slope & f3_vol & f4_bias
     watch_mask = core_ok_mask & (~pass_all_mask)
@@ -1893,6 +2051,7 @@ def scan_stage2_vectorized(
         c_str = str(codes[idx])
         nm_str = str(names[idx])
         sec_str = str(sectors[idx])
+        dt_short = str(quote_dt_arr[idx])[5:]
 
         is_sec_locked = sec_str in held_sec_set
         if is_sec_locked:
@@ -1928,15 +2087,9 @@ def scan_stage2_vectorized(
             else 0
         )
 
-        if is_sec_locked:
-            status_label = "🔒同族群已持倉"
-        elif opened_today:
-            status_label = "⏸️今日已開1倉"
-        else:
-            status_label = "✅可開倉"
-
         candidates.append({
-            "狀態": status_label,
+            "狀態": "🔒同族群已持倉" if is_sec_locked else "✅可開倉",
+            "報價日期": dt_short,
             "代號": c_str,
             "名稱": nm_str,
             "細分族群": sec_str,
@@ -1960,11 +2113,11 @@ def scan_stage2_vectorized(
             "_locked": is_sec_locked,
         })
 
-    # 建立準候選觀察池（已通過四線多頭、月線上揚、均量與乖離濾網，僅差黑K或 3.5%~8% 停損距）
     for idx in np.where(watch_mask)[0]:
         c_str = str(codes[idx])
         nm_str = str(names[idx])
         sec_str = str(sectors[idx])
+        dt_short = str(quote_dt_arr[idx])[5:]
 
         is_sec_locked = sec_str in held_sec_set
         if is_sec_locked and only_open_sec:
@@ -1996,6 +2149,7 @@ def scan_stage2_vectorized(
         px = float(close_arr[idx])
         watch_list.append({
             "狀態": "🔒同族群已持倉" if is_sec_locked else "👀準候選觀察",
+            "報價日期": dt_short,
             "代號": c_str,
             "名稱": nm_str,
             "細分族群": sec_str,
@@ -2022,7 +2176,14 @@ def scan_stage2_vectorized(
 
     candidates.sort(key=lambda r: (r["_locked"], -r["_roc20_raw"]))
     watch_list.sort(key=lambda r: (r["_locked"], -r["_roc20_raw"]))
-    return candidates, watch_list, raw_pass_count, excluded_sec_cnt
+    return (
+        candidates,
+        watch_list,
+        raw_pass_count,
+        excluded_sec_cnt,
+        freshest_universe_dt,
+        fresh_count,
+    )
 
 
 def compute_initial_stop_for_holding(
@@ -2094,7 +2255,7 @@ def compute_initial_stop_for_holding(
 
 
 ### ==========================================================
-### 6. 套用專業 CSS、試用通行驗證與側邊欄基礎控制面板
+### 6. 套用專業 CSS、試用通行驗證與側邊欄基礎設定
 ### ==========================================================
 inject_pro_css()
 
@@ -2108,8 +2269,7 @@ auto_refresh_10s = st.sidebar.toggle(
     help="自動更新大盤行情、Stage 1/2 雷達與 Stage 3 即時出場決策監控，不干擾搜尋欄與庫存表格輸入。",
 )
 
-# 多人併發保護：試用模式下隱藏全域清除快取按鈕，避免單一用戶清掉共用磁碟快照造成 429 限流
-if not TRIAL_MODE:
+if (not TRIAL_MODE) or st.session_state.get("is_admin", False):
     if st.sidebar.button(
         "🗄️ 重載 200 檔歷史日線基期",
         width="stretch",
@@ -2120,9 +2280,10 @@ if not TRIAL_MODE:
         fetch_realtime_quotes_cached.clear()
         _fetch_all_official_eod_raw.clear()
         _fetch_all_official_eod_safe.clear()
+        _fetch_yf_5d_backfill.clear()
         st.rerun()
 else:
-    st.sidebar.caption("🛡️ 多人共用快取保護已啟用（歷史日線每日自動同步）")
+    st.sidebar.caption("🔒 多人測試模式已鎖定全域快取重置（避免影響其他在線用戶）")
 
 st.sidebar.markdown("---")
 st.sidebar.markdown("### 🏦 國泰證券交割與風控中心")
@@ -2150,7 +2311,7 @@ except Exception as hist_exc:
     st.stop()
 
 if taiex_hist.empty:
-    st.error("無法取得加權指數歷史數據，請稍後重新整理頁面重試。")
+    st.error("無法取得加權指數歷史數據，請稍後重試。")
     st.stop()
 
 if st.session_state.get("pending_toast"):
@@ -2179,7 +2340,7 @@ only_open_sec_val = flt_c3.checkbox(
 
 
 ### ==========================================================
-### 8. 局部自動刷新工作區（大盤行情 ＋ Stage 1/2/3 ＋ 側邊欄即時指標）
+### 8. 局部自動刷新工作區（大盤行情 ＋ Stage 1/2/3 ＋ 側邊欄即時資金）
 ### ==========================================================
 @st.fragment(run_every=10 if auto_refresh_10s else None)
 def render_live_monitoring_fragment(
@@ -2202,7 +2363,6 @@ def render_live_monitoring_fragment(
             live_map, quote_mode_label = fut_quotes.result()
             txf_info = fut_txf.result()
 
-        # 加權指數雙重保底
         if "^TWII" not in live_map and not taiex_hist.empty:
             last_tx = taiex_hist.iloc[-1]
             prev_tx = (
@@ -2223,7 +2383,7 @@ def render_live_monitoring_fragment(
         st.session_state["latest_live_map"] = live_map
 
         # ----------------------------------------------------------
-        # 計算庫存損益、有效防守價與 Stage 3 出場決策指令（含最大R倍數鎖定 +2R 移動停利）
+        # 計算庫存損益、有效防守價與 Stage 3 出場決策指令
         # ----------------------------------------------------------
         base_cash = int(st.session_state["saved_base_cash"])
         holdings = st.session_state["saved_holdings"]
@@ -2276,27 +2436,22 @@ def render_live_monitoring_fragment(
                 cur_p = buy_p
                 day_hi = buy_p
 
-            # 計算動態 20MA 與進場後最高價
             if df_h is not None and len(df_h) >= 20:
                 c_arr = df_h["Close"].to_numpy(dtype=np.float64).copy()
-                q_h_dt = normalize_date_str(q_h.get("date", "")) if q_h else ""
-                if q_h_dt and q_h_dt > df_h.index[-1].strftime("%Y-%m-%d"):
-                    c_arr = np.append(c_arr, cur_p)
-                else:
-                    c_arr[-1] = cur_p
+                c_arr[-1] = cur_p
                 ma20_h = round_tw_tick(float(np.mean(c_arr[-20:])), mode="floor")
                 if entry_dt_h:
                     sub_since = df_h[df_h.index >= pd.to_datetime(entry_dt_h)]
                     hi_since = (
-                        max(float(sub_since["High"].max()), day_hi, cur_p, buy_p)
+                        max(float(sub_since["High"].max()), day_hi, buy_p)
                         if not sub_since.empty
-                        else max(day_hi, cur_p, buy_p)
+                        else max(day_hi, buy_p)
                     )
                 else:
-                    hi_since = max(day_hi, cur_p, buy_p)
+                    hi_since = max(day_hi, buy_p)
             else:
                 ma20_h = 0.0
-                hi_since = max(day_hi, cur_p, buy_p)
+                hi_since = max(day_hi, buy_p)
 
             b_info = calc_buy_detail(buy_p, sh)
             s_info = calc_sell_detail(c_h, cur_p, sh)
@@ -2315,8 +2470,6 @@ def render_live_monitoring_fragment(
             )
             r_mult = (cur_p - buy_p) / one_r_unit
             max_r_mult = (hi_since - buy_p) / one_r_unit
-
-            # 已減碼且波段最高曾達 +2R 時，永久啟動 20MA 移動停利，防止長黑急跌回吐錯過訊號
             trailing_20ma_active = halved and (max_r_mult >= 2.0) and (ma20_h > 0)
 
             if trailing_20ma_active:
@@ -2331,29 +2484,19 @@ def render_live_monitoring_fragment(
             )
 
             if cur_p <= eff_stop:
-                if trailing_20ma_active and ma20_h >= max(init_stp, be_px):
+                if trailing_20ma_active and eff_stop == ma20_h:
                     action_cmd = "💰 +2R 跌破 20MA 移動停利（立即全數獲利了結）"
                 else:
                     action_cmd = "🚨 觸及防守停損線（立即市價全出）"
             elif (not halved) and r_mult >= 1.0:
                 sell_half_sh = max(1, sh // 2)
-                action_cmd = (
-                    f"🎯 達 +1R 獲利（建議賣出 {sell_half_sh:,} 股鎖利，剩餘設保本單）"
-                )
+                action_cmd = f"🎯 達 +1R 獲利（建議賣出 {sell_half_sh:,} 股鎖利，剩餘設保本單）"
             elif trailing_20ma_active:
-                action_cmd = (
-                    f"🚀 +2R 移動停利啟動中（守 20MA {eff_stop:.2f}，距 {dist_stop_pct:.1f}%）"
-                )
+                action_cmd = f"🚀 +2R 移動停利啟動中（守 20MA {eff_stop:.2f}）"
             elif halved:
-                ma20_txt = f" / 20MA {ma20_h:.2f}" if ma20_h > 0 else ""
-                action_cmd = (
-                    f"🛡️ 已減碼保本防守中（守保本價 {eff_stop:.2f}{ma20_txt}，距 {dist_stop_pct:.1f}%）"
-                )
+                action_cmd = f"🛡️ 已減碼保本防守中（守保本價 {eff_stop:.2f}）"
             else:
-                peak_note = "盤中曾達 +1R，" if max_r_mult >= 1.0 else ""
-                action_cmd = (
-                    f"⏳ 續抱觀察（{peak_note}距防守線 {dist_stop_pct:.1f}%）"
-                )
+                action_cmd = f"⏳ 續抱觀察（距防守線 {dist_stop_pct:.1f}%）"
 
             stage3_rows.append({
                 "代號": c_h,
@@ -2367,7 +2510,8 @@ def render_live_monitoring_fragment(
                 "初始停損價": init_stp,
                 "有效防守價": eff_stop,
                 "進場後最高": round(hi_since, 2),
-                "R倍數": round(r_mult, 2),
+                "目前R倍數": round(r_mult, 2),
+                "最高R倍數": round(max_r_mult, 2),
                 "預估損益(稅後)": unreal_pnl,
                 "報酬率(%)": round(unreal_roi, 2),
                 "即時出場決策指令": action_cmd,
@@ -2379,7 +2523,6 @@ def render_live_monitoring_fragment(
         risk_1r = max(0.0, total_equity * CONFIG["risk_per_trade_pct"])
         max_pos_amt = max(0.0, total_equity * CONFIG["max_pos_pct"])
 
-        # 直接在 Fragment 內使用 with st.sidebar: 渲染即時資金指標（避免跨容器 st.empty() 刷新失效）
         with st.sidebar:
             c_s1, c_s2 = st.columns(2)
             c_s1.metric("可動用現金", f"{cash_avail:,}")
@@ -2401,10 +2544,34 @@ def render_live_monitoring_fragment(
             st.caption(
                 f"💡 目前單檔實際可買上限：**{actual_buy_cap:,.0f} 元**{cap_note}"
             )
-
             if auto_held_sectors:
                 sec_str = "、".join(auto_held_sectors)
                 st.warning(f"🔒 已持倉自動排除：{sec_str}")
+
+        # ----------------------------------------------------------
+        # 先執行 Stage 2 向量化掃描以取得最新報價日期與覆蓋率
+        # ----------------------------------------------------------
+        latest_dt_ts = taiex_hist.index[-1]
+        (
+            candidates,
+            watch_list,
+            raw_pass_cnt,
+            excl_sec_cnt,
+            freshest_u_dt,
+            fresh_u_cnt,
+        ) = scan_stage2_vectorized(
+            vec=universe_vectors,
+            stock_hist_dict=stock_hist_dict,
+            live_map=live_map,
+            latest_dt_ts=latest_dt_ts,
+            held_sectors=auto_held_sectors,
+            kw_filter=kw_filter,
+            sec_filter=sec_filter,
+            only_open_sec=only_open_sec,
+            risk_1r=risk_1r,
+            max_pos_amt=max_pos_amt,
+            cash_avail=cash_avail,
+        )
 
         # ----------------------------------------------------------
         # A. 終端頂部狀態橫幅
@@ -2421,8 +2588,8 @@ def render_live_monitoring_fragment(
                     <div class="terminal-title">📈 台股量化波段交易終端 {APP_VERSION}</div>
                     <div class="terminal-sub">
                         <span class="badge-pill {badge_cls}">● {quote_mode_label}</span>
-                        觀察池載入：<b>{len(stock_hist_dict)}/{TOTAL_UNIVERSE} 檔</b>
-                        （基期同步 {hist_sync_time}） ｜ 報價更新：<b>{tw_now_str}</b>
+                        最新報價日：<b>{freshest_u_dt}</b>（已更新 <b>{fresh_u_cnt}/{len(stock_hist_dict)}</b> 檔）
+                        ｜ 系統查詢：<b>{tw_now_str}</b>
                     </div>
                 </div>
                 """,
@@ -2432,6 +2599,9 @@ def render_live_monitoring_fragment(
             st.write("")
             if st.button("⚡ 立即刷新報價", width="stretch", key="manual_refresh_btn"):
                 fetch_realtime_quotes_cached.clear()
+                _fetch_all_official_eod_raw.clear()
+                _fetch_all_official_eod_safe.clear()
+                _fetch_yf_5d_backfill.clear()
                 st.rerun()
 
         # ----------------------------------------------------------
@@ -2463,8 +2633,16 @@ def render_live_monitoring_fragment(
 
         tx_ma60 = float(np.mean(tx_c_arr[-60:]))
         tx_ma20 = float(np.mean(tx_c_arr[-20:]))
+        tx_ma10 = float(np.mean(tx_c_arr[-10:]))
+        tx_ma5 = float(np.mean(tx_c_arr[-5:]))
         tx_bias60 = ((tx_close - tx_ma60) / tx_ma60 * 100) if tx_ma60 > 0 else 0.0
         is_bull_regime = tx_close > tx_ma60
+        short_trend_ok = (
+            (tx_close > tx_ma5)
+            and (tx_close > tx_ma10)
+            and (tx_close > tx_ma20)
+            and (tx_ma5 > tx_ma10)
+        )
 
         m_c1, m_c2, m_c3, m_c4 = st.columns(4)
         m_c1.metric(
@@ -2498,12 +2676,18 @@ def render_live_monitoring_fragment(
             m_c3.metric("台指期近月（日／夜盤）", "休市空窗", delta="非交易時段")
             m_c4.metric("期現貨正逆價差", "--", delta="等待開盤報價")
 
+        short_trend_badge = (
+            f"短均多頭共振（5MA {tx_ma5:,.0f} ＞ 10MA {tx_ma10:,.0f}）"
+            if short_trend_ok
+            else f"短均整理中（5MA {tx_ma5:,.0f} / 10MA {tx_ma10:,.0f}，建議控管倉位節奏）"
+        )
+
         if is_bull_regime:
             st.markdown(
                 f"""
                 <div class="regime-box regime-bull">
-                    🟢 <b>多頭主升體制（加權指數 {tx_close:,.2f} ＞ 季線 {tx_ma60:,.2f}）</b>：
-                    大盤站穩 60MA 之上，關閉 Stage 1 0050 防禦代打，全力執行 <b>Stage 2 主流強勢股五道濾網掃描</b>（每日 13:15 尾盤確認實體黑 K ＋ 3.5%~8% 停損距進場）。
+                    🟢 <b>多頭主升體制（加權指數 {tx_close:,.2f} ＞ 季線 {tx_ma60:,.2f}｜{short_trend_badge}）</b>：<br>
+                    大盤站穩 60MA 之上，關閉 Stage 1 0050 防禦代打，全力執行 <b>Stage 2 主流強勢股濾網掃描</b>（每日 13:15 尾盤確認實體黑 K ＋ 3.5%~8% 停損距進場）。
                 </div>
                 """,
                 unsafe_allow_html=True,
@@ -2512,7 +2696,7 @@ def render_live_monitoring_fragment(
             st.markdown(
                 f"""
                 <div class="regime-box regime-bear">
-                    🔴 <b>空頭防禦體制（加權指數 {tx_close:,.2f} ≦ 季線 {tx_ma60:,.2f}）</b>：
+                    🔴 <b>空頭防禦體制（加權指數 {tx_close:,.2f} ≦ 季線 {tx_ma60:,.2f}）</b>：<br>
                     大盤跌破 60MA，暫停個股追高開倉，啟動 <b>Stage 1 空頭破底翻 0050 代打檢核</b>。
                 </div>
                 """,
@@ -2559,7 +2743,6 @@ def render_live_monitoring_fragment(
                 and (e_ma20 > e_ma20_p5)
             )
 
-            # 停損距 > 5% 自動降載配置比例
             if e_stop_dist > CONFIG["etf_max_stop_pct"] and e_stop_dist > 0:
                 eff_alloc = min(
                     CONFIG["etf_target_alloc_pct"],
@@ -2603,11 +2786,11 @@ def render_live_monitoring_fragment(
             )
 
         # ----------------------------------------------------------
-        # D. 第二階段（Stage 2）：200 檔主流標的五道濾網掃描 ＋ 準候選觀察池
+        # D. 第二階段（Stage 2）：200 檔主流標的濾網掃描 ＋ 準候選觀察池
         # ----------------------------------------------------------
         render_stage_header(
-            f"🎯 第二階段（Stage 2）：{TOTAL_UNIVERSE} 檔主流標的五道濾網掃描",
-            "四線多頭 ＋ 月線上揚 ＋ 均量≧800張 ＋ 乖離控管 ＋ 尾盤黑K ＋ 停損距3.5%~8%",
+            f"🎯 第二階段（Stage 2）：{TOTAL_UNIVERSE} 檔主流標的濾網掃描",
+            "四線多頭 ＋ 月線上揚 ＋ 均量≧800張 ＋ 乖離控管 ＋ 尾盤黑K ＋ 3.5%~8%停損距",
         )
 
         today_str = datetime.datetime.now(TW_TZ).strftime("%Y-%m-%d")
@@ -2616,31 +2799,15 @@ def render_live_monitoring_fragment(
             for h in holdings
             if normalize_date_str(h.get("進場日期", "")) == today_str
         ]
-        opened_today_flag = len(opened_today_list) > 0
-        if opened_today_flag:
+        if opened_today_list:
             st.warning(
                 f"⛔ **每日限新開 1 倉風控鎖定**：今日（{today_str}）已登記進場 "
                 f"**{'、'.join(opened_today_list)}**，今日原則上不再新增其他波段部位。"
             )
 
-        latest_dt_ts = taiex_hist.index[-1]
-        candidates, watch_list, raw_pass_cnt, excl_sec_cnt = scan_stage2_vectorized(
-            vec=universe_vectors,
-            stock_hist_dict=stock_hist_dict,
-            live_map=live_map,
-            latest_dt_ts=latest_dt_ts,
-            held_sectors=auto_held_sectors,
-            opened_today=opened_today_flag,
-            kw_filter=kw_filter,
-            sec_filter=sec_filter,
-            only_open_sec=only_open_sec,
-            risk_1r=risk_1r,
-            max_pos_amt=max_pos_amt,
-            cash_avail=cash_avail,
-        )
-
         st.caption(
-            f"掃描摘要：全市場通過五道技術濾網與 3.5%~8% 停損距共 **{raw_pass_cnt}** 檔"
+            f"掃描摘要：最新資料日期 **{freshest_u_dt}**（覆蓋 **{fresh_u_cnt}/{len(stock_hist_dict)}** 檔）"
+            f"｜通過六道技術與停損距濾網共 **{raw_pass_cnt}** 檔"
             f"（其中同族群已持倉鎖定 **{excl_sec_cnt}** 檔）｜目前顯示 **{len(candidates)}** 檔"
         )
 
@@ -2648,6 +2815,7 @@ def render_live_monitoring_fragment(
             df_cands = pd.DataFrame(candidates)
             show_cols = [
                 "狀態",
+                "報價日期",
                 "代號",
                 "名稱",
                 "細分族群",
@@ -2670,7 +2838,7 @@ def render_live_monitoring_fragment(
             )
         else:
             st.info(
-                "目前篩選條件下，無同時通過五道技術濾網（含尾盤實體黑 K 與 3.5%~8% 停損距）的標的。"
+                "目前篩選條件下，無同時通過六道技術濾網（含尾盤實體黑 K 與 3.5%~8% 停損距）的標的。"
             )
 
         with st.expander(
@@ -2680,6 +2848,7 @@ def render_live_monitoring_fragment(
             if watch_list:
                 watch_cols = [
                     "狀態",
+                    "報價日期",
                     "代號",
                     "名稱",
                     "細分族群",
@@ -2737,7 +2906,7 @@ render_live_monitoring_fragment(
 ### ==========================================================
 st.markdown("---")
 st.markdown(
-    "##### 📝 庫存登記與停損鎖定（初始停損填 0 將自動依進場日計算並鎖定；勾選「已減碼」自動上移保本線）"
+    "##### 📝 庫存登記與停損鎖定（初始停損填 0 將自動依進場日計算並鎖定；勾選「已減碼」自動上移保本／+2R 移動停利）"
 )
 
 with st.form("stage3_lite_holdings_form"):
@@ -2829,7 +2998,7 @@ if submitted_lite:
 
 
 ### ==========================================================
-### 10. 渲染側邊欄「試用模擬庫存沙盒」（含 JSON 匯出與匯入備份）
+### 10. 渲染側邊欄「試用模擬庫存沙盒」與 JSON 備份還原
 ### ==========================================================
 if TRIAL_MODE:
     with st.sidebar:
@@ -2870,10 +3039,12 @@ if TRIAL_MODE:
                 )
                 st.rerun()
 
-            # 匯出與匯入個人模擬庫存 JSON（不佔用伺服器空間，防止 F5 重整遺失）
-            export_payload = json.dumps(
+            backup_payload = json.dumps(
                 {
                     "app_version": APP_VERSION,
+                    "saved_at": datetime.datetime.now(TW_TZ).strftime(
+                        "%Y-%m-%d %H:%M:%S"
+                    ),
                     "base_cash": int(st.session_state["saved_base_cash"]),
                     "holdings": st.session_state["saved_holdings"],
                 },
@@ -2881,46 +3052,46 @@ if TRIAL_MODE:
                 indent=2,
             )
             st.download_button(
-                "📤 匯出個人測試庫存 (.json)",
-                data=export_payload.encode("utf-8"),
-                file_name=f"tw_swing_trial_{datetime.datetime.now(TW_TZ).strftime('%Y%m%d')}.json",
+                "📤 匯出庫存備份 (JSON)",
+                data=backup_payload.encode("utf-8"),
+                file_name=f"tw_swing_trial_{datetime.datetime.now(TW_TZ).strftime('%Y%m%d_%H%M')}.json",
                 mime="application/json",
                 width="stretch",
                 key="trial_export_json_btn",
             )
 
-            uploaded_json = st.file_uploader(
-                "📂 匯入還原測試庫存 (.json)",
+            uploaded_backup = st.file_uploader(
+                "📂 匯入庫存備份 (JSON)",
                 type=["json"],
-                key=f"trial_import_json_{st.session_state['import_version']}",
-                label_visibility="collapsed",
+                key="trial_import_json_uploader",
             )
-            if uploaded_json is not None:
-                try:
-                    loaded_obj = json.loads(
-                        uploaded_json.read().decode("utf-8")
-                    )
-                    imp_cash = int(
-                        loaded_obj.get("base_cash", TRIAL_DEFAULT_CASH)
-                    )
-                    imp_holds = [
-                        normalize_holding_record(x)
-                        for x in loaded_obj.get("holdings", [])
-                        if isinstance(x, dict) and x.get("代號")
-                    ]
-                    st.session_state["saved_base_cash"] = max(0, imp_cash)
-                    st.session_state["_pending_base_cash"] = max(0, imp_cash)
-                    st.session_state["saved_holdings"] = imp_holds
-                    st.session_state["editor_version"] += 1
-                    st.session_state["import_version"] += 1
-                    st.session_state["pending_toast"] = (
-                        f"✅ 已還原 {len(imp_holds)} 檔個人測試庫存！"
-                    )
-                    st.rerun()
-                except Exception as imp_err:
-                    st.error(f"❌ 匯入 JSON 格式錯誤：{imp_err}")
+            if uploaded_backup is not None:
+                raw_bytes = uploaded_backup.getvalue()
+                file_sig = hashlib.md5(raw_bytes).hexdigest()
+                if st.session_state.get("last_imported_json_sig") != file_sig:
+                    try:
+                        parsed_bk = json.loads(raw_bytes.decode("utf-8"))
+                        imp_cash = int(
+                            parsed_bk.get("base_cash", TRIAL_DEFAULT_CASH)
+                        )
+                        imp_holds = [
+                            normalize_holding_record(x)
+                            for x in parsed_bk.get("holdings", [])
+                            if strip_suffix(x.get("代號", ""))
+                        ]
+                        st.session_state["last_imported_json_sig"] = file_sig
+                        st.session_state["saved_base_cash"] = imp_cash
+                        st.session_state["_pending_base_cash"] = imp_cash
+                        st.session_state["saved_holdings"] = imp_holds
+                        st.session_state["editor_version"] += 1
+                        st.session_state["pending_toast"] = (
+                            f"✅ 已從 JSON 還原 {len(imp_holds)} 檔庫存！"
+                        )
+                        st.rerun()
+                    except Exception as imp_err:
+                        st.error(f"❌ 備份檔格式錯誤：{imp_err}")
 
             st.caption(
                 "💡 載入模擬庫存後，可於 Stage 3 檢視 **2330 零股**、**2317 自動計算停損**、"
-                "**2454 已減碼保本/+2R 移動停利** 與 **2880 非觀察池即時市價**。"
+                "**2454 已減碼保本／+2R 移動停利** 與 **2880 非觀察池即時市價**。"
             )
