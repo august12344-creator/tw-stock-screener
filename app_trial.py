@@ -1,6 +1,7 @@
 import os
 import re
 import glob
+import json
 import math
 import time
 import pickle
@@ -31,7 +32,7 @@ urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 ### ==========================================================
 APP_VERSION = "v7.0-Pro-Lite"
 TRIAL_MODE = True
-TRIAL_PASSCODE = "VIP888"  # 設為 "" 則免密碼直接進入；亦支援 Secrets 設定 TRIAL_PASSCODE
+TRIAL_PASSCODE = "VIP888"  # 設為 "" 則免密碼直接進入；亦優先讀取 Secrets / 環境變數 TRIAL_PASSCODE
 TRIAL_EXPIRE_DATE = datetime.date(2026, 12, 31)  # 試用截止日期（台灣時間）
 TRIAL_DEFAULT_CASH = 500000  # 試用者預設模擬本金
 
@@ -65,7 +66,7 @@ def get_twse_session() -> requests.Session:
 
 
 ### ==========================================================
-### 1. 網頁基本設定與策略常數（國泰證券 2.8 折精準費率）
+### 1. 網頁基本設定與策略常數（國泰證券 2.8 折精準費率｜對齊 v5.1）
 ### ==========================================================
 st.set_page_config(
     page_title="台股量化波段交易終端 v7.0 Pro [精簡試用版]",
@@ -506,8 +507,8 @@ def check_trial_access() -> bool:
 
     st.info(
         f"🧪 **精簡試用版（{APP_VERSION}｜測試期限至 {TRIAL_EXPIRE_DATE}）**："
-        "您的資金與庫存僅暫存於**目前瀏覽器分頁**（重整頁面會重置），"
-        "可於左側「🧪 試用模擬庫存沙盒」一鍵載入擬真測試庫存體驗 Stage 3 出場決策。"
+        "您的資金與庫存僅暫存於**目前瀏覽器分頁**（可使用左側沙盒匯出 JSON 備份），"
+        "亦可一鍵載入擬真測試庫存體驗 Stage 3 出場決策。"
     )
     return True
 
@@ -560,7 +561,7 @@ def build_trial_demo_portfolio(
             "已減碼": False,
         })
 
-    # 3. 聯發科 (2454)：10 個交易日前進場（模擬已減碼一半、啟動保本單）
+    # 3. 聯發科 (2454)：10 個交易日前進場（模擬已減碼一半、啟動保本單與 +2R 移動停利）
     df_2454 = stock_hist_dict.get("2454.TW")
     if df_2454 is not None and len(df_2454) >= 15:
         idx_3 = -10
@@ -859,6 +860,8 @@ if "saved_holdings" not in st.session_state:
     st.session_state["saved_holdings"] = []
 if "editor_version" not in st.session_state:
     st.session_state["editor_version"] = 0
+if "import_version" not in st.session_state:
+    st.session_state["import_version"] = 0
 
 # 消耗沙盒重置寫入的 _pending_base_cash，確保側邊欄輸入框同步更新
 if "_pending_base_cash" in st.session_state:
@@ -1020,13 +1023,16 @@ def _fetch_one_twse_stock_month(stock_no: str, m_tag: str) -> list:
 
 
 def _build_universe_vectors(stock_hist_dict: dict) -> dict:
-    """將 200 檔歷史日線預聚合為 NumPy 一維陣列供毫秒級向量化掃描"""
+    """將 200 檔歷史日線預聚合為 NumPy 一維陣列供毫秒級向量化掃描（含最後交易日開盤/高低價）"""
     tickers = list(stock_hist_dict.keys())
     n = len(tickers)
     codes = np.array([strip_suffix(t) for t in tickers], dtype=object)
     names = np.array([STOCK_UNIVERSE[t][0] for t in tickers], dtype=object)
     sectors = np.array([STOCK_UNIVERSE[t][1] for t in tickers], dtype=object)
 
+    open_arr = np.zeros(n, dtype=np.float64)
+    high_arr = np.zeros(n, dtype=np.float64)
+    low_arr = np.zeros(n, dtype=np.float64)
     close_arr = np.zeros(n, dtype=np.float64)
     prev_close_arr = np.zeros(n, dtype=np.float64)
     ma5_arr = np.zeros(n, dtype=np.float64)
@@ -1040,10 +1046,15 @@ def _build_universe_vectors(stock_hist_dict: dict) -> dict:
 
     for i, t in enumerate(tickers):
         df = stock_hist_dict[t]
-        c = df["Close"].to_numpy(dtype=np.float64)
+        o = df["Open"].to_numpy(dtype=np.float64)
+        h = df["High"].to_numpy(dtype=np.float64)
         l = df["Low"].to_numpy(dtype=np.float64)
+        c = df["Close"].to_numpy(dtype=np.float64)
         v = df["Volume"].to_numpy(dtype=np.float64)
 
+        open_arr[i] = float(o[-1])
+        high_arr[i] = float(h[-1])
+        low_arr[i] = float(l[-1])
         close_arr[i] = float(c[-1])
         prev_close_arr[i] = float(c[-2]) if len(c) >= 2 else float(c[-1])
         ma5_arr[i] = float(np.mean(c[-5:]))
@@ -1064,6 +1075,9 @@ def _build_universe_vectors(stock_hist_dict: dict) -> dict:
         "codes": codes,
         "names": names,
         "sectors": sectors,
+        "open": open_arr,
+        "high": high_arr,
+        "low": low_arr,
         "close": close_arr,
         "prev_close": prev_close_arr,
         "ma5": ma5_arr,
@@ -1102,6 +1116,20 @@ def fetch_historical_base_data():
                 and not cached_pkg[0].empty
                 and len(cached_pkg[2]) >= int(TOTAL_UNIVERSE * 0.9)
             ):
+                # 兼容舊版快取缺少 open/high/low 向量欄位時自動補建
+                if (
+                    not isinstance(cached_pkg[3], dict)
+                    or "open" not in cached_pkg[3]
+                ):
+                    rebuilt_vec = _build_universe_vectors(cached_pkg[2])
+                    cached_pkg = (
+                        cached_pkg[0],
+                        cached_pkg[1],
+                        cached_pkg[2],
+                        rebuilt_vec,
+                        cached_pkg[4],
+                        cached_pkg[5],
+                    )
                 return cached_pkg
         except Exception:
             pass
@@ -1728,6 +1756,7 @@ def scan_stage2_vectorized(
     live_map: dict,
     latest_dt_ts: pd.Timestamp,
     held_sectors: list,
+    opened_today: bool,
     kw_filter: str,
     sec_filter: str,
     only_open_sec: bool,
@@ -1735,8 +1764,8 @@ def scan_stage2_vectorized(
     max_pos_amt: float,
     cash_avail: int,
 ) -> tuple:
-    """NumPy 一維向量化極速掃描 200 檔五道濾網 ＋ 同步輸出準候選觀察池"""
-    if not isinstance(vec, dict) or "prev_close" not in vec:
+    """NumPy 一維向量化極速掃描 200 檔五道濾網（對齊 v5.1 含 3.5%~8% 停損距與開盤價 fallback）"""
+    if not isinstance(vec, dict) or "open" not in vec or "prev_close" not in vec:
         vec = _build_universe_vectors(stock_hist_dict)
 
     n = len(vec["codes"])
@@ -1747,9 +1776,10 @@ def scan_stage2_vectorized(
     names = vec["names"]
     sectors = vec["sectors"]
 
-    open_arr = vec["prev_close"].copy()
-    high_arr = vec["close"].copy()
-    low_arr = vec["close"].copy()
+    # 使用歷史最後一交易日真實開/高/低/收作為 fallback，避免報價逾時誤判黑K
+    open_arr = vec["open"].copy()
+    high_arr = vec["high"].copy()
+    low_arr = vec["low"].copy()
     close_arr = vec["close"].copy()
     prev_arr = vec["prev_close"].copy()
 
@@ -1837,18 +1867,18 @@ def scan_stage2_vectorized(
     not_limit_locked = (chg_pct < 0.095) & (chg_pct > -0.095)
     f5_entry = is_black_k & not_limit_locked
 
-    # 計算初始停損價與停損距離 (3.5% ~ 8.0%)
+    # 濾網 6（v5.1 硬性風控）：初始停損價 = max(5日低點, 20MA)，且停損距須落在 3.5% ~ 8.0%
     raw_stop = np.maximum(low5_arr, ma20_arr)
     aligned_stop = align_tw_tick_array(raw_stop, mode="floor")
     stop_dist = np.where(
         close_arr > 0, (close_arr - aligned_stop) / close_arr, 0.0
     )
-    f_stop_ok = (stop_dist >= CONFIG["min_stop_pct"]) & (
+    f6_stop_range = (stop_dist >= CONFIG["min_stop_pct"]) & (
         stop_dist <= CONFIG["max_stop_pct"]
     )
 
     pass_all_mask = (
-        f1_trend & f2_slope & f3_vol & f4_bias & f5_entry & f_stop_ok
+        f1_trend & f2_slope & f3_vol & f4_bias & f5_entry & f6_stop_range
     )
     core_ok_mask = f1_trend & f2_slope & f3_vol & f4_bias
     watch_mask = core_ok_mask & (~pass_all_mask)
@@ -1898,8 +1928,15 @@ def scan_stage2_vectorized(
             else 0
         )
 
+        if is_sec_locked:
+            status_label = "🔒同族群已持倉"
+        elif opened_today:
+            status_label = "⏸️今日已開1倉"
+        else:
+            status_label = "✅可開倉"
+
         candidates.append({
-            "狀態": "🔒同族群已持倉" if is_sec_locked else "✅可開倉",
+            "狀態": status_label,
             "代號": c_str,
             "名稱": nm_str,
             "細分族群": sec_str,
@@ -1923,7 +1960,7 @@ def scan_stage2_vectorized(
             "_locked": is_sec_locked,
         })
 
-    # 建立準候選觀察池（已通過四線多頭、月線上揚、均量與乖離濾網，僅差黑K或停損距）
+    # 建立準候選觀察池（已通過四線多頭、月線上揚、均量與乖離濾網，僅差黑K或 3.5%~8% 停損距）
     for idx in np.where(watch_mask)[0]:
         c_str = str(codes[idx])
         nm_str = str(names[idx])
@@ -2057,7 +2094,7 @@ def compute_initial_stop_for_holding(
 
 
 ### ==========================================================
-### 6. 套用專業 CSS、試用通行驗證與側邊欄控制面板
+### 6. 套用專業 CSS、試用通行驗證與側邊欄基礎控制面板
 ### ==========================================================
 inject_pro_css()
 
@@ -2071,17 +2108,21 @@ auto_refresh_10s = st.sidebar.toggle(
     help="自動更新大盤行情、Stage 1/2 雷達與 Stage 3 即時出場決策監控，不干擾搜尋欄與庫存表格輸入。",
 )
 
-if st.sidebar.button(
-    "🗄️ 重載 200 檔歷史日線基期",
-    width="stretch",
-    help="清除記憶體與當日磁碟快照，重新下載 200 檔歷史 K 線。",
-):
-    clear_disk_hist_cache()
-    fetch_historical_base_data.clear()
-    fetch_realtime_quotes_cached.clear()
-    _fetch_all_official_eod_raw.clear()
-    _fetch_all_official_eod_safe.clear()
-    st.rerun()
+# 多人併發保護：試用模式下隱藏全域清除快取按鈕，避免單一用戶清掉共用磁碟快照造成 429 限流
+if not TRIAL_MODE:
+    if st.sidebar.button(
+        "🗄️ 重載 200 檔歷史日線基期",
+        width="stretch",
+        help="清除記憶體與當日磁碟快照，重新下載 200 檔歷史 K 線。",
+    ):
+        clear_disk_hist_cache()
+        fetch_historical_base_data.clear()
+        fetch_realtime_quotes_cached.clear()
+        _fetch_all_official_eod_raw.clear()
+        _fetch_all_official_eod_safe.clear()
+        st.rerun()
+else:
+    st.sidebar.caption("🛡️ 多人共用快取保護已啟用（歷史日線每日自動同步）")
 
 st.sidebar.markdown("---")
 st.sidebar.markdown("### 🏦 國泰證券交割與風控中心")
@@ -2093,10 +2134,6 @@ st.sidebar.number_input(
     on_change=_sync_base_cash_from_widget,
     help="設定您的波段交易總資金基準，系統自動計算單筆 1R (1.25%) 與單檔上限 (33%)。",
 )
-
-sidebar_metrics_box = st.sidebar.empty()
-sidebar_sector_lock_box = st.sidebar.empty()
-sidebar_trial_box = st.sidebar.empty()
 
 try:
     with st.spinner(f"正在載入 {TOTAL_UNIVERSE} 檔歷史均線基期與向量快照..."):
@@ -2113,7 +2150,7 @@ except Exception as hist_exc:
     st.stop()
 
 if taiex_hist.empty:
-    st.error("無法取得加權指數歷史數據，請點擊左側「重載 200 檔歷史日線基期」重試。")
+    st.error("無法取得加權指數歷史數據，請稍後重新整理頁面重試。")
     st.stop()
 
 if st.session_state.get("pending_toast"):
@@ -2142,7 +2179,7 @@ only_open_sec_val = flt_c3.checkbox(
 
 
 ### ==========================================================
-### 8. 局部自動刷新工作區（大盤行情 ＋ Stage 1/2/3 ＋ 左側資金計算）
+### 8. 局部自動刷新工作區（大盤行情 ＋ Stage 1/2/3 ＋ 側邊欄即時指標）
 ### ==========================================================
 @st.fragment(run_every=10 if auto_refresh_10s else None)
 def render_live_monitoring_fragment(
@@ -2186,7 +2223,7 @@ def render_live_monitoring_fragment(
         st.session_state["latest_live_map"] = live_map
 
         # ----------------------------------------------------------
-        # 計算庫存損益、有效防守價與 Stage 3 出場決策指令
+        # 計算庫存損益、有效防守價與 Stage 3 出場決策指令（含最大R倍數鎖定 +2R 移動停利）
         # ----------------------------------------------------------
         base_cash = int(st.session_state["saved_base_cash"])
         holdings = st.session_state["saved_holdings"]
@@ -2239,23 +2276,27 @@ def render_live_monitoring_fragment(
                 cur_p = buy_p
                 day_hi = buy_p
 
-            # 計算 20MA 與進場後最高價
+            # 計算動態 20MA 與進場後最高價
             if df_h is not None and len(df_h) >= 20:
                 c_arr = df_h["Close"].to_numpy(dtype=np.float64).copy()
-                c_arr[-1] = cur_p
+                q_h_dt = normalize_date_str(q_h.get("date", "")) if q_h else ""
+                if q_h_dt and q_h_dt > df_h.index[-1].strftime("%Y-%m-%d"):
+                    c_arr = np.append(c_arr, cur_p)
+                else:
+                    c_arr[-1] = cur_p
                 ma20_h = round_tw_tick(float(np.mean(c_arr[-20:])), mode="floor")
                 if entry_dt_h:
                     sub_since = df_h[df_h.index >= pd.to_datetime(entry_dt_h)]
                     hi_since = (
-                        max(float(sub_since["High"].max()), day_hi, buy_p)
+                        max(float(sub_since["High"].max()), day_hi, cur_p, buy_p)
                         if not sub_since.empty
-                        else max(day_hi, buy_p)
+                        else max(day_hi, cur_p, buy_p)
                     )
                 else:
-                    hi_since = max(day_hi, buy_p)
+                    hi_since = max(day_hi, cur_p, buy_p)
             else:
                 ma20_h = 0.0
-                hi_since = max(day_hi, buy_p)
+                hi_since = max(day_hi, cur_p, buy_p)
 
             b_info = calc_buy_detail(buy_p, sh)
             s_info = calc_sell_detail(c_h, cur_p, sh)
@@ -2273,24 +2314,46 @@ def render_live_monitoring_fragment(
                 0.01, (buy_p - init_stp) + buy_p * CONFIG["tax_fee_buffer"]
             )
             r_mult = (cur_p - buy_p) / one_r_unit
+            max_r_mult = (hi_since - buy_p) / one_r_unit
 
-            # 有效防守停損線：已減碼啟動含稅保本線，未減碼守初始停損
-            eff_stop = max(init_stp, be_px) if halved else init_stp
+            # 已減碼且波段最高曾達 +2R 時，永久啟動 20MA 移動停利，防止長黑急跌回吐錯過訊號
+            trailing_20ma_active = halved and (max_r_mult >= 2.0) and (ma20_h > 0)
+
+            if trailing_20ma_active:
+                eff_stop = max(init_stp, be_px, ma20_h)
+            elif halved:
+                eff_stop = max(init_stp, be_px)
+            else:
+                eff_stop = init_stp
+
             dist_stop_pct = (
                 ((cur_p - eff_stop) / cur_p * 100) if cur_p > 0 else 0.0
             )
 
             if cur_p <= eff_stop:
-                action_cmd = "🚨 觸及防守停損線（立即市價全出）"
+                if trailing_20ma_active and ma20_h >= max(init_stp, be_px):
+                    action_cmd = "💰 +2R 跌破 20MA 移動停利（立即全數獲利了結）"
+                else:
+                    action_cmd = "🚨 觸及防守停損線（立即市價全出）"
             elif (not halved) and r_mult >= 1.0:
-                action_cmd = "🎯 達 +1R 獲利（賣出 1/2 鎖利，剩餘設保本單）"
-            elif halved and r_mult >= 2.0 and ma20_h > 0 and cur_p < ma20_h:
-                action_cmd = "💰 +2R 跌破 20MA 移動停利（全數獲利了結）"
+                sell_half_sh = max(1, sh // 2)
+                action_cmd = (
+                    f"🎯 達 +1R 獲利（建議賣出 {sell_half_sh:,} 股鎖利，剩餘設保本單）"
+                )
+            elif trailing_20ma_active:
+                action_cmd = (
+                    f"🚀 +2R 移動停利啟動中（守 20MA {eff_stop:.2f}，距 {dist_stop_pct:.1f}%）"
+                )
             elif halved:
                 ma20_txt = f" / 20MA {ma20_h:.2f}" if ma20_h > 0 else ""
-                action_cmd = f"🛡️ 已減碼保本防守中（守 {eff_stop:.2f}{ma20_txt}）"
+                action_cmd = (
+                    f"🛡️ 已減碼保本防守中（守保本價 {eff_stop:.2f}{ma20_txt}，距 {dist_stop_pct:.1f}%）"
+                )
             else:
-                action_cmd = f"⏳ 續抱觀察（距防守線 {dist_stop_pct:.1f}%）"
+                peak_note = "盤中曾達 +1R，" if max_r_mult >= 1.0 else ""
+                action_cmd = (
+                    f"⏳ 續抱觀察（{peak_note}距防守線 {dist_stop_pct:.1f}%）"
+                )
 
             stage3_rows.append({
                 "代號": c_h,
@@ -2316,8 +2379,8 @@ def render_live_monitoring_fragment(
         risk_1r = max(0.0, total_equity * CONFIG["risk_per_trade_pct"])
         max_pos_amt = max(0.0, total_equity * CONFIG["max_pos_pct"])
 
-        # 更新側邊欄資金指標（與 sidebar_metrics_box 同層級）
-        with sidebar_metrics_box.container():
+        # 直接在 Fragment 內使用 with st.sidebar: 渲染即時資金指標（避免跨容器 st.empty() 刷新失效）
+        with st.sidebar:
             c_s1, c_s2 = st.columns(2)
             c_s1.metric("可動用現金", f"{cash_avail:,}")
             c_s2.metric("庫存淨現值", f"{calc_net_stock_val:,}")
@@ -2339,7 +2402,6 @@ def render_live_monitoring_fragment(
                 f"💡 目前單檔實際可買上限：**{actual_buy_cap:,.0f} 元**{cap_note}"
             )
 
-        with sidebar_sector_lock_box.container():
             if auto_held_sectors:
                 sec_str = "、".join(auto_held_sectors)
                 st.warning(f"🔒 已持倉自動排除：{sec_str}")
@@ -2441,7 +2503,7 @@ def render_live_monitoring_fragment(
                 f"""
                 <div class="regime-box regime-bull">
                     🟢 <b>多頭主升體制（加權指數 {tx_close:,.2f} ＞ 季線 {tx_ma60:,.2f}）</b>：
-                    大盤站穩 60MA 之上，關閉 Stage 1 0050 防禦代打，全力執行 <b>Stage 2 主流強勢股五道濾網掃描</b>（每日 13:15 尾盤確認實體黑 K 進場）。
+                    大盤站穩 60MA 之上，關閉 Stage 1 0050 防禦代打，全力執行 <b>Stage 2 主流強勢股五道濾網掃描</b>（每日 13:15 尾盤確認實體黑 K ＋ 3.5%~8% 停損距進場）。
                 </div>
                 """,
                 unsafe_allow_html=True,
@@ -2545,7 +2607,7 @@ def render_live_monitoring_fragment(
         # ----------------------------------------------------------
         render_stage_header(
             f"🎯 第二階段（Stage 2）：{TOTAL_UNIVERSE} 檔主流標的五道濾網掃描",
-            "四線多頭 ＋ 月線上揚 ＋ 均量≧800張 ＋ 乖離控管 ＋ 尾盤黑K",
+            "四線多頭 ＋ 月線上揚 ＋ 均量≧800張 ＋ 乖離控管 ＋ 尾盤黑K ＋ 停損距3.5%~8%",
         )
 
         today_str = datetime.datetime.now(TW_TZ).strftime("%Y-%m-%d")
@@ -2554,7 +2616,8 @@ def render_live_monitoring_fragment(
             for h in holdings
             if normalize_date_str(h.get("進場日期", "")) == today_str
         ]
-        if opened_today_list:
+        opened_today_flag = len(opened_today_list) > 0
+        if opened_today_flag:
             st.warning(
                 f"⛔ **每日限新開 1 倉風控鎖定**：今日（{today_str}）已登記進場 "
                 f"**{'、'.join(opened_today_list)}**，今日原則上不再新增其他波段部位。"
@@ -2567,6 +2630,7 @@ def render_live_monitoring_fragment(
             live_map=live_map,
             latest_dt_ts=latest_dt_ts,
             held_sectors=auto_held_sectors,
+            opened_today=opened_today_flag,
             kw_filter=kw_filter,
             sec_filter=sec_filter,
             only_open_sec=only_open_sec,
@@ -2576,7 +2640,7 @@ def render_live_monitoring_fragment(
         )
 
         st.caption(
-            f"掃描摘要：全市場通過五道技術濾網共 **{raw_pass_cnt}** 檔"
+            f"掃描摘要：全市場通過五道技術濾網與 3.5%~8% 停損距共 **{raw_pass_cnt}** 檔"
             f"（其中同族群已持倉鎖定 **{excl_sec_cnt}** 檔）｜目前顯示 **{len(candidates)}** 檔"
         )
 
@@ -2673,7 +2737,7 @@ render_live_monitoring_fragment(
 ### ==========================================================
 st.markdown("---")
 st.markdown(
-    "##### 📝 庫存登記與停損鎖定（初始停損填 0 將自動依進場日計算并鎖定；勾選「已減碼」自動上移保本線）"
+    "##### 📝 庫存登記與停損鎖定（初始停損填 0 將自動依進場日計算並鎖定；勾選「已減碼」自動上移保本線）"
 )
 
 with st.form("stage3_lite_holdings_form"):
@@ -2765,10 +2829,10 @@ if submitted_lite:
 
 
 ### ==========================================================
-### 10. 渲染側邊欄「試用模擬庫存沙盒」
+### 10. 渲染側邊欄「試用模擬庫存沙盒」（含 JSON 匯出與匯入備份）
 ### ==========================================================
 if TRIAL_MODE:
-    with sidebar_trial_box.container():
+    with st.sidebar:
         st.markdown("---")
         with st.expander("🧪 試用模擬庫存沙盒", expanded=True):
             c_demo1, c_demo2 = st.columns(2)
@@ -2806,7 +2870,57 @@ if TRIAL_MODE:
                 )
                 st.rerun()
 
+            # 匯出與匯入個人模擬庫存 JSON（不佔用伺服器空間，防止 F5 重整遺失）
+            export_payload = json.dumps(
+                {
+                    "app_version": APP_VERSION,
+                    "base_cash": int(st.session_state["saved_base_cash"]),
+                    "holdings": st.session_state["saved_holdings"],
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+            st.download_button(
+                "📤 匯出個人測試庫存 (.json)",
+                data=export_payload.encode("utf-8"),
+                file_name=f"tw_swing_trial_{datetime.datetime.now(TW_TZ).strftime('%Y%m%d')}.json",
+                mime="application/json",
+                width="stretch",
+                key="trial_export_json_btn",
+            )
+
+            uploaded_json = st.file_uploader(
+                "📂 匯入還原測試庫存 (.json)",
+                type=["json"],
+                key=f"trial_import_json_{st.session_state['import_version']}",
+                label_visibility="collapsed",
+            )
+            if uploaded_json is not None:
+                try:
+                    loaded_obj = json.loads(
+                        uploaded_json.read().decode("utf-8")
+                    )
+                    imp_cash = int(
+                        loaded_obj.get("base_cash", TRIAL_DEFAULT_CASH)
+                    )
+                    imp_holds = [
+                        normalize_holding_record(x)
+                        for x in loaded_obj.get("holdings", [])
+                        if isinstance(x, dict) and x.get("代號")
+                    ]
+                    st.session_state["saved_base_cash"] = max(0, imp_cash)
+                    st.session_state["_pending_base_cash"] = max(0, imp_cash)
+                    st.session_state["saved_holdings"] = imp_holds
+                    st.session_state["editor_version"] += 1
+                    st.session_state["import_version"] += 1
+                    st.session_state["pending_toast"] = (
+                        f"✅ 已還原 {len(imp_holds)} 檔個人測試庫存！"
+                    )
+                    st.rerun()
+                except Exception as imp_err:
+                    st.error(f"❌ 匯入 JSON 格式錯誤：{imp_err}")
+
             st.caption(
                 "💡 載入模擬庫存後，可於 Stage 3 檢視 **2330 零股**、**2317 自動計算停損**、"
-                "**2454 已減碼保本上移** 與 **2880 非觀察池即時市價**。"
+                "**2454 已減碼保本/+2R 移動停利** 與 **2880 非觀察池即時市價**。"
             )
