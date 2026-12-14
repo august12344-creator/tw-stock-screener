@@ -1138,59 +1138,34 @@ def fetch_historical_base_data():
             except Exception:
                 pass
 
-# 3. 針對漏網標的執行「小批次 ＋ 單點 Chart API ＋ 證交所月線」三重補抓，消除抓不到個股
-retry_tickers = [t for t in tickers if t not in stock_hist_dict]
-if retry_tickers:
-    time.sleep(1.0)
-    for idx_c in range(0, len(retry_tickers), 10):
-        chunk = retry_tickers[idx_c : idx_c + 10]
-        try:
-            raw_retry = yf.download(
-                chunk,
-                start=retry_start_dt,
-                end=end_dt,
-                group_by="ticker",
-                auto_adjust=False,
-                progress=False,
-                threads=False,
-            )
-            _extract_hist_batch(raw_retry, chunk)
-        except Exception:
-            pass
-        if idx_c + 10 < len(retry_tickers):
-            time.sleep(0.8)
+    # 3. 針對少數漏網標的執行低並發退避補抓，確保完整入庫
+    retry_tickers = [t for t in tickers if t not in stock_hist_dict]
+    if retry_tickers:
+        time.sleep(1.5)
+        for idx_c in range(0, len(retry_tickers), 25):
+            chunk = retry_tickers[idx_c : idx_c + 25]
+            try:
+                raw_retry = yf.download(
+                    chunk,
+                    start=retry_start_dt,
+                    end=end_dt,
+                    group_by="ticker",
+                    auto_adjust=False,
+                    progress=False,
+                    threads=False,
+                )
+                _extract_hist_batch(raw_retry, chunk)
+            except Exception:
+                pass
+            if idx_c + 25 < len(retry_tickers):
+                time.sleep(1.0)
 
-# 3.1 單檔保底補抓（切換 yf.Ticker.history 與證交所月線，避免批次下載漏檔）
-still_missing_hist = [t for t in tickers if t not in stock_hist_dict]
-for t_miss in still_missing_hist:
-    try:
-        single_df = yf.Ticker(t_miss).history(
-            start=retry_start_dt, end=end_dt, auto_adjust=False
-        )
-        cdf = clean_df(single_df)
-        if len(cdf) >= 64:
-            stock_hist_dict[t_miss] = cdf
-            continue
-    except Exception:
-        pass
-
-    if t_miss.endswith(".TW"):
-        s_rows = [
-            r
-            for m in month_tags
-            for r in _fetch_one_twse_stock_month(strip_suffix(t_miss), m)
-        ]
-        if s_rows:
-            df_s = pd.DataFrame(s_rows).set_index("Date")
-            df_s = df_s[~df_s.index.duplicated(keep="last")].sort_index()
-            if len(df_s) >= 64:
-                stock_hist_dict[t_miss] = df_s
-
-# 3.2 修正 41 檔上櫃(.TWO)歷史基期落後 1 交易日：以櫃買/證交所官方收盤真實 OHLCV 補齊 T-1
+    # 3.2 修正上櫃(.TWO)歷史基期落後 1 交易日：以櫃買/證交所官方收盤真實 OHLCV 補齊 T-1
     if not taiex_base.empty and stock_hist_dict:
         latest_hist_td = taiex_base.index[-1]
         lagging_tickers = [
-            t for t, df_h in stock_hist_dict.items()
+            t
+            for t, df_h in stock_hist_dict.items()
             if not df_h.empty and df_h.index[-1] < latest_hist_td
         ]
         if lagging_tickers:
@@ -1202,15 +1177,21 @@ for t_miss in still_missing_hist:
                     continue
                 eod_ts = pd.to_datetime(eod_bar["date"])
                 df_old = stock_hist_dict[t_lag]
-                if eod_ts > df_old.index[-1] and float(eod_bar["Close"]) > 0:
+                if (
+                    eod_ts > df_old.index[-1]
+                    and eod_ts <= latest_hist_td
+                    and float(eod_bar["Close"]) > 0
+                ):
                     new_row = pd.DataFrame(
-                        [{
-                            "Open": float(eod_bar["Open"]),
-                            "High": float(eod_bar["High"]),
-                            "Low": float(eod_bar["Low"]),
-                            "Close": float(eod_bar["Close"]),
-                            "Volume": float(eod_bar["Volume"]),
-                        }],
+                        [
+                            {
+                                "Open": float(eod_bar["Open"]),
+                                "High": float(eod_bar["High"]),
+                                "Low": float(eod_bar["Low"]),
+                                "Close": float(eod_bar["Close"]),
+                                "Volume": float(eod_bar["Volume"]),
+                            }
+                        ],
                         index=[eod_ts],
                     )
                     stock_hist_dict[t_lag] = pd.concat([df_old, new_row]).sort_index()
@@ -1244,6 +1225,7 @@ for t_miss in still_missing_hist:
         pass
 
     return result_pkg
+
 
 def _fetch_twse_mi_index_fallback() -> dict:
     """證交所官網主力每日收盤行情表單 (MI_INDEX ALLBUT0999) 全市場備援"""
