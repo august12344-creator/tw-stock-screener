@@ -2125,7 +2125,6 @@ def scan_stage2_vectorized(
         & (bias_10 <= CONFIG["max_bias_10ma"])
         & (bias_60 <= CONFIG["max_bias_60ma"])
     )
-    )
 
     raw_stop = np.maximum(low_5d, ma20)
     aligned_stop = align_tw_tick_array(raw_stop, mode="floor")
