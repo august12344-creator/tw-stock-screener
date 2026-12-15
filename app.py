@@ -573,6 +573,85 @@ def normalize_holding_record(item: dict) -> dict:
     }
 
 
+def _pick_valid_num(item: dict, keys: tuple, default=None):
+    for k in keys:
+        v = item.get(k)
+        if v is not None and str(v).strip() not in ("", "None", "nan", "NaN"):
+            try:
+                f_val = float(v)
+                if not math.isnan(f_val):
+                    return f_val
+            except Exception:
+                pass
+    return default
+
+
+def normalize_trade_record(item: dict) -> dict:
+    """統一新舊交易帳本欄位結構，自動合併重複欄位並回算缺漏數值"""
+    dt_str = str(item.get("交易日期", "")).strip()
+    side = str(item.get("類別", "")).strip()
+    code = strip_suffix(item.get("代號", ""))
+    name = str(item.get("名稱", "")).strip() or resolve_stock_name(code)
+    shares = int(_pick_valid_num(item, ("股數",), 0) or 0)
+    avg_price = round(
+        float(_pick_valid_num(item, ("成交均價", "成交價"), 0.0) or 0.0), 2
+    )
+
+    gross_raw = _pick_valid_num(item, ("成交價金",), None)
+    gross_amt = (
+        int(round(gross_raw))
+        if gross_raw is not None
+        else int(round(avg_price * shares))
+    )
+
+    fee = int(round(_pick_valid_num(item, ("手續費",), 0) or 0))
+    tax = int(round(_pick_valid_num(item, ("證交稅",), 0) or 0))
+
+    cf_raw = _pick_valid_num(item, ("現金流淨額", "收付淨額"), None)
+    if cf_raw is not None:
+        cash_flow = int(round(cf_raw))
+    elif side == "買進":
+        cash_flow = -(gross_amt + fee)
+    else:
+        cash_flow = max(0, gross_amt - fee - tax)
+
+    realized_pnl = int(round(_pick_valid_num(item, ("稅後已實現損益",), 0) or 0))
+
+    cost_raw = _pick_valid_num(item, ("買進成本",), None)
+    if cost_raw is not None:
+        buy_cost = int(round(cost_raw))
+    elif side == "買進":
+        buy_cost = abs(cash_flow) if cash_flow != 0 else (gross_amt + fee)
+    else:
+        # 賣出時：買進成本 = 賣出淨回收現金流 - 稅後已實現損益
+        buy_cost = max(0, cash_flow - realized_pnl)
+
+    roi_raw = _pick_valid_num(item, ("報酬率(%)",), None)
+    if roi_raw is not None:
+        roi_pct = round(float(roi_raw), 2)
+    elif side == "賣出" and buy_cost > 0:
+        roi_pct = round(realized_pnl / buy_cost * 100.0, 2)
+    else:
+        roi_pct = 0.0
+
+    return {
+        "交易日期": dt_str,
+        "類別": side,
+        "代號": code,
+        "名稱": name,
+        "成交均價": avg_price,
+        "股數": shares,
+        "成交價金": gross_amt,
+        "手續費": fee,
+        "證交稅": tax,
+        "現金流淨額": cash_flow,
+        "買進成本": buy_cost,
+        "稅後已實現損益": realized_pnl,
+        "報酬率(%)": roi_pct,
+        "備註": str(item.get("備註", "")).strip(),
+    }
+
+
 def _read_json_file(path: str):
     with open(path, "r", encoding="utf-8") as f:
         data = json.load(f)
@@ -583,7 +662,11 @@ def _read_json_file(path: str):
         if norm["代號"] and norm["買進均價"] > 0 and norm["目前持有股數"] > 0:
             holdings.append(norm)
     raw_hist = data.get("trade_history", [])
-    trade_history = raw_hist if isinstance(raw_hist, list) else []
+    trade_history = (
+        [normalize_trade_record(tr) for tr in raw_hist if isinstance(tr, dict)]
+        if isinstance(raw_hist, list)
+        else []
+    )
     return default_cash, holdings, trade_history
 
 
@@ -597,10 +680,11 @@ def load_saved_state():
 
 
 def persist_state(base_cash: int, holdings: list, trade_history: list):
+    clean_history = [normalize_trade_record(tr) for tr in trade_history]
     payload = {
         "base_cash": int(base_cash),
         "holdings": [normalize_holding_record(h) for h in holdings],
-        "trade_history": trade_history,
+        "trade_history": clean_history,
         "updated_at": datetime.datetime.now(TW_TZ).strftime("%Y-%m-%d %H:%M:%S"),
     }
     try:
@@ -627,6 +711,12 @@ if "saved_base_cash" not in st.session_state:
     st.session_state["saved_base_cash"] = _init_cash
     st.session_state["saved_holdings"] = _init_holdings
     st.session_state["trade_history"] = _init_hist
+else:
+    st.session_state["trade_history"] = [
+        normalize_trade_record(tr)
+        for tr in st.session_state["trade_history"]
+        if isinstance(tr, dict)
+    ]
 
 if "base_cash_widget" not in st.session_state:
     st.session_state["base_cash_widget"] = int(st.session_state["saved_base_cash"])
@@ -4015,12 +4105,15 @@ with tab1:
                         "類別": "買進",
                         "代號": c_clean,
                         "名稱": nm_str,
-                        "股數": int(b_shares),
                         "成交均價": round(float(b_price), 2),
+                        "股數": int(b_shares),
+                        "成交價金": b_det["gross"],
                         "手續費": b_det["fee"],
                         "證交稅": 0,
                         "現金流淨額": -b_det["total_cost"],
+                        "買進成本": b_det["total_cost"],
                         "稅後已實現損益": 0,
+                        "報酬率(%)": 0.0,
                         "備註": f"初始停損 {lock_stp:.2f}",
                     }
                 )
@@ -4089,6 +4182,11 @@ with tab1:
                     float(target_h["買進均價"]), int(s_shares)
                 )["total_cost"]
                 realized_pnl = s_det["net_proceeds"] - cost_portion
+                sell_roi = (
+                    round(realized_pnl / cost_portion * 100.0, 2)
+                    if cost_portion > 0
+                    else 0.0
+                )
 
                 if int(s_shares) >= max_sh:
                     st.session_state["saved_holdings"].pop(sel_idx)
@@ -4101,12 +4199,15 @@ with tab1:
                         "類別": "賣出",
                         "代號": t_code,
                         "名稱": nm_str,
-                        "股數": int(s_shares),
                         "成交均價": round(float(s_price), 2),
+                        "股數": int(s_shares),
+                        "成交價金": s_det["gross"],
                         "手續費": s_det["fee"],
                         "證交稅": s_det["tax"],
                         "現金流淨額": s_det["net_proceeds"],
+                        "買進成本": cost_portion,
                         "稅後已實現損益": realized_pnl,
+                        "報酬率(%)": sell_roi,
                         "備註": "部分減碼" if int(s_shares) < max_sh else "全數平倉",
                     }
                 )
@@ -4148,11 +4249,24 @@ with tab2:
 
     st.markdown("##### 🧾 歷史買賣交割帳本")
     if st.session_state["trade_history"]:
-        df_hist = pd.DataFrame(st.session_state["trade_history"])
+        df_hist = pd.DataFrame(
+            [normalize_trade_record(tr) for tr in st.session_state["trade_history"]]
+        )
         st.dataframe(
             df_hist,
             width="stretch",
             hide_index=True,
+            column_config={
+                "成交均價": st.column_config.NumberColumn("成交均價", format="%.2f"),
+                "股數": st.column_config.NumberColumn("股數", format="%d"),
+                "成交價金": st.column_config.NumberColumn("成交價金", format="%d"),
+                "手續費": st.column_config.NumberColumn("手續費", format="%d"),
+                "證交稅": st.column_config.NumberColumn("證交稅", format="%d"),
+                "現金流淨額": st.column_config.NumberColumn("現金流淨額", format="%d"),
+                "買進成本": st.column_config.NumberColumn("買進成本", format="%d"),
+                "稅後已實現損益": st.column_config.NumberColumn("稅後已實現損益", format="%d"),
+                "報酬率(%)": st.column_config.NumberColumn("報酬率(%)", format="%.2f"),
+            },
             key="df_tab2_history",
         )
         csv_bytes = df_hist.to_csv(index=False).encode("utf-8-sig")
