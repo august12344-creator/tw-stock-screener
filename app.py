@@ -25,7 +25,7 @@ urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 ### 1. 網頁基本設定與策略常數（國泰證券 2.8 折精準費率）
 ### ==========================================================
 st.set_page_config(
-    page_title="台股量化波段交易終端 v7.2 Pro",
+    page_title="台股量化波段交易終端 v7.3 Pro",
     page_icon="📈",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -360,6 +360,11 @@ def inject_pro_css():
             background-color: rgba(239, 68, 68, 0.10);
             border: 1px solid rgba(239, 68, 68, 0.40);
             border-left: 6px solid #ef4444;
+        }
+        .regime-defense {
+            background-color: rgba(245, 158, 11, 0.10);
+            border: 1px solid rgba(245, 158, 11, 0.45);
+            border-left: 6px solid #f59e0b;
         }
         .stage-header {
             display: flex;
@@ -2133,6 +2138,80 @@ def fetch_realtime_quotes_cached(
     return live_map, tw_now_str, quote_source, live_ok, is_pre_open, txf_info
 
 
+def compute_synthetic_otc_benchmark(
+    stock_hist_dict: dict,
+    live_map: dict,
+    prev_trade_date: pd.Timestamp,
+) -> dict:
+    """合成 41 檔 .TWO 上櫃等權重基準指數（Base=100）與 5/10/20MA 多空燈號"""
+    otc_tickers = [t for t in STOCK_UNIVERSE if t.endswith(".TWO")]
+    norm_series_list = []
+
+    for t in otc_tickers:
+        df_s = stock_hist_dict.get(t)
+        if df_s is None or len(df_s) < 25:
+            continue
+        c = strip_suffix(t)
+        c_hist = df_s["Close"].to_numpy(dtype=np.float64).copy()
+        last_h_dt = pd.Timestamp(df_s.index[-1]).normalize()
+        q = live_map.get(c)
+
+        if q and float(q.get("Close", 0)) > 0:
+            q_dt_norm = pd.to_datetime(q["date"]).normalize()
+            if prev_trade_date is not None and q_dt_norm < prev_trade_date:
+                continue
+            close_px = float(q["Close"])
+            if q.get("has_ref") and float(q.get("Prev_Close", 0)) > 0:
+                ref_prev = float(q["Prev_Close"])
+                diff = c_hist[-1] - ref_prev
+                if diff > 0.05 and (diff / c_hist[-1]) >= 0.005:
+                    c_hist = np.maximum(0.01, c_hist - round(diff, 2))
+            if q_dt_norm > last_h_dt:
+                c_ext = np.append(c_hist[-24:], close_px)
+            else:
+                c_ext = c_hist[-25:].copy()
+                c_ext[-1] = close_px
+        else:
+            c_ext = c_hist[-25:].copy()
+
+        if len(c_ext) >= 25 and c_ext[0] > 0:
+            norm_series_list.append(c_ext[-25:] / c_ext[0] * 100.0)
+
+    if not norm_series_list:
+        return {
+            "count": 0,
+            "close": 100.0,
+            "chg_pct": 0.0,
+            "ma5": 100.0,
+            "ma10": 100.0,
+            "ma20": 100.0,
+            "bull": True,
+        }
+
+    syn_idx = np.mean(np.vstack(norm_series_list), axis=0)
+    otc_close = float(syn_idx[-1])
+    otc_prev = float(syn_idx[-2])
+    otc_chg_pct = ((otc_close - otc_prev) / otc_prev * 100.0) if otc_prev > 0 else 0.0
+    otc_ma5 = float(np.mean(syn_idx[-5:]))
+    otc_ma10 = float(np.mean(syn_idx[-10:]))
+    otc_ma20 = float(np.mean(syn_idx[-20:]))
+    otc_bull = (
+        (otc_close > otc_ma5)
+        and (otc_close > otc_ma10)
+        and (otc_close > otc_ma20)
+        and (otc_ma5 > otc_ma10)
+    )
+    return {
+        "count": len(norm_series_list),
+        "close": otc_close,
+        "chg_pct": otc_chg_pct,
+        "ma5": otc_ma5,
+        "ma10": otc_ma10,
+        "ma20": otc_ma20,
+        "bull": otc_bull,
+    }
+
+
 def scan_stage2_vectorized(
     vec: dict,
     stock_hist_dict: dict,
@@ -2146,6 +2225,7 @@ def scan_stage2_vectorized(
     risk_1r: float,
     max_pos_amt: float,
     cash_avail: int,
+    tw_only_defense: bool = False,
 ) -> tuple:
     """NumPy 一維向量化極速掃描 200 檔五道濾網（耗時 < 2 ms ＋ 台股升降單位對齊 ＋ 準候選觀察池）"""
     n = len(vec["codes"])
@@ -2283,7 +2363,11 @@ def scan_stage2_vectorized(
     cond_stop_ok = (stop_dist >= CONFIG["min_stop_pct"]) & (
         stop_dist <= CONFIG["max_stop_pct"]
     )
-    cond_pass = cond_trend & cond_black_k & cond_stop_ok
+    is_otc_arr = np.array(
+        [str(t).endswith(".TWO") for t in vec["tickers"]], dtype=bool
+    )
+    cond_otc_ok = (~is_otc_arr) if tw_only_defense else np.ones(n, dtype=bool)
+    cond_pass = cond_trend & cond_black_k & cond_stop_ok & cond_otc_ok
     cond_watch = cond_trend & (~cond_pass)
 
     passed_entries, watch_entries = [], []
@@ -2367,6 +2451,9 @@ def scan_stage2_vectorized(
                 reasons.append("停損距過窄(<3.5%)")
             elif s_dist > CONFIG["max_stop_pct"]:
                 reasons.append("停損距過寬(>8.0%)")
+
+            if tw_only_defense and bool(is_otc_arr[i]):
+                reasons.append("櫃買基準轉弱(限上市.TW防禦)")
 
             watch_entries.append((
                 is_sec_locked,
@@ -2704,7 +2791,28 @@ def render_live_monitoring_fragment(
     realized_account_capital = fixed_base_cash + total_realized_pnl
     cash_avail = max(0, realized_account_capital - total_buy_cost)
     total_equity = cash_avail + calc_net_stock_val
-    risk_1r = total_equity * CONFIG["risk_per_trade_pct"]
+    latest_dt_ts = taiex.index[-1]
+    latest_dt = latest_dt_ts.strftime("%Y-%m-%d")
+    idx = taiex.iloc[-1]
+    live_tick_time = live_map.get("^TWII", {}).get("time", "")
+
+    bull_switch = (
+        (idx["Close"] > idx["MA5"])
+        and (idx["Close"] > idx["MA10"])
+        and (idx["Close"] > idx["MA20"])
+        and (idx["MA5"] > idx["MA10"])
+    )
+    otc_bench = compute_synthetic_otc_benchmark(
+        stock_hist_dict=stock_hist_dict,
+        live_map=live_map,
+        prev_trade_date=prev_trade_date,
+    )
+    otc_bull = bool(otc_bench["bull"])
+    tw_only_defense = bool(bull_switch and (not otc_bull))
+    risk_mult = 0.75 if tw_only_defense else 1.0
+
+    base_risk_1r = total_equity * CONFIG["risk_per_trade_pct"]
+    risk_1r = base_risk_1r * risk_mult
     max_pos_amt = total_equity * CONFIG["max_pos_pct"]
 
     held_sectors = sorted(
@@ -2731,7 +2839,18 @@ def render_live_monitoring_fragment(
             delta=f"已實現 {total_realized_pnl:+,} ｜ 未實現 {calc_unrealized_net_pnl:+,}",
         )
         c_r1, c_r2 = st.columns(2)
-        c_r1.metric("單筆 1R (1.25%)", f"{risk_1r:,.0f}")
+        if tw_only_defense:
+            c_r1.metric(
+                "單筆 0.75R (防禦)",
+                f"{risk_1r:,.0f}",
+                delta="櫃買轉弱降檔",
+            )
+        else:
+            c_r1.metric(
+                "單筆 1.0R (1.25%)",
+                f"{risk_1r:,.0f}",
+                delta="雙綠燈全額" if bull_switch else None,
+            )
         c_r2.metric("單檔上限 (33%)", f"{max_pos_amt:,.0f}")
         actual_buy_cap = min(max_pos_amt, cash_avail)
         cap_note = (
@@ -2745,11 +2864,6 @@ def render_live_monitoring_fragment(
         if auto_held_sectors:
             sec_str = "、".join(auto_held_sectors)
             st.warning(f"🔒 已持倉自動排除：{sec_str}")
-
-    latest_dt_ts = taiex.index[-1]
-    latest_dt = latest_dt_ts.strftime("%Y-%m-%d")
-    idx = taiex.iloc[-1]
-    live_tick_time = live_map.get("^TWII", {}).get("time", "")
 
     (
         passed_rows,
@@ -2770,6 +2884,7 @@ def render_live_monitoring_fragment(
         risk_1r=risk_1r,
         max_pos_amt=max_pos_amt,
         cash_avail=cash_avail,
+        tw_only_defense=tw_only_defense,
     )
     ex_div_notes.extend(vec_ex_div_notes)
 
@@ -2797,7 +2912,7 @@ def render_live_monitoring_fragment(
         st.markdown(
             f"""
             <div class="terminal-banner">
-                <div class="terminal-title">📈 台股順勢波段量化終端 <span style="font-size:0.95rem; color:#38bdf8;">v7.2 Pro 高盈虧比定案版</span></div>
+                <div class="terminal-title">📈 台股順勢波段量化終端 <span style="font-size:0.95rem; color:#38bdf8;">v7.3 Pro（含C組櫃買輔助濾網）</span></div>
                 <div class="terminal-sub">
                     <span class="badge-pill {pill_cls}">{pill_txt}</span>
                     基準交易日：<b>{latest_dt}</b> ｜ 載入：<b>{len(stock_hist_dict)}/{TOTAL_UNIVERSE} 檔</b> ｜ 即時更新：<b>{fetch_time}</b>（基期 {hist_sync_time}）{auto_badge}{missing_txt}{ex_div_txt}
@@ -2825,13 +2940,6 @@ def render_live_monitoring_fragment(
             f"ℹ️ 偵測到 {len(gap_fill_stocks)} 檔個股歷史基期落後一個交易日已自動平盤補齊，"
             "建議點擊左側「🗄️ 重載 200 檔歷史日線基期」以確保 5 日低點完全精準。"
         )
-
-    bull_switch = (
-        (idx["Close"] > idx["MA5"])
-        and (idx["Close"] > idx["MA10"])
-        and (idx["Close"] > idx["MA20"])
-        and (idx["MA5"] > idx["MA10"])
-    )
 
     twii_live = live_map.get("^TWII", {})
     official_prev = (
@@ -2877,22 +2985,45 @@ def render_live_monitoring_fragment(
             "已啟動時間閘門鎖定前一交易日收盤基準，避免試撮假單造成誤判；將於 **09:00 正式開盤**自動切換盤中即時報價。"
         )
 
-    if bull_switch:
+    otc_light = "🟢 多頭" if otc_bull else "🔴 轉弱"
+    otc_status_line = (
+        f"櫃買基準（{otc_bench['count']} 檔 .TWO 合成）：<b>{otc_light}</b> "
+        f"｜ 指數 <b>{otc_bench['close']:.2f}</b>（{otc_bench['chg_pct']:+.2f}%）"
+        f"｜ 5MA {otc_bench['ma5']:.2f} / 10MA {otc_bench['ma10']:.2f} / 20MA {otc_bench['ma20']:.2f}"
+    )
+
+    if bull_switch and otc_bull:
+        regime_tag = "雙綠燈 1.0R 全池開放"
         st.markdown(
-            """
+            f"""
             <div class="regime-box regime-bull">
-                <b>🟢 大盤多頭綠燈開啟（允許右側 mainstream 個股開倉）</b><br>
-                指數同時站上 5MA / 10MA / 20MA 且 5MA &gt; 10MA ➔ 開放主流個股五道濾網開倉（每日限新開 1 倉、同細分族群限持 1 檔）。
+                <b>🟢 大盤綠燈 ＋ 🟢 櫃買基準綠燈 ➔ 雙綠燈全攻模式（單筆風險 1.0R｜全池 200 檔開放）</b><br>
+                加權指數與櫃買基準同步站上 5MA / 10MA / 20MA 且 5MA &gt; 10MA ➔ 開放上市 <code>.TW</code> 與上櫃 <code>.TWO</code> 全池五道濾網開倉（每日限新開 1 倉、同細分族群限持 1 檔）。<br>
+                <span style="font-size:0.86rem; opacity:0.92;">📊 {otc_status_line}</span>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+    elif bull_switch and not otc_bull:
+        regime_tag = "櫃買轉弱 0.75R 上市防禦"
+        st.markdown(
+            f"""
+            <div class="regime-box regime-defense">
+                <b>🟢 大盤綠燈 ＋ 🔴 櫃買基準轉弱 ➔ C 組輔助濾網：切換權值／上市防禦模式（單筆風險降為 0.75R｜僅限上市 <code>.TW</code> 開倉）</b><br>
+                加權指數維持多頭排列，但 41 檔 <code>.TWO</code> 櫃買基準跌破短中期均線或 5MA &le; 10MA ➔ 自動過濾排除上櫃 <code>.TWO</code> 開倉並將單筆風險降檔至 <b>0.75R</b>（每日限新開 1 倉、同細分族群限持 1 檔）。<br>
+                <span style="font-size:0.86rem; opacity:0.92;">📊 {otc_status_line}</span>
             </div>
             """,
             unsafe_allow_html=True,
         )
     else:
+        regime_tag = "大盤紅燈 嚴禁開倉"
         st.markdown(
-            """
+            f"""
             <div class="regime-box regime-bear">
                 <b>🔴 大盤多頭開關關閉（全面空手抱現金觀望｜嚴禁新開倉）</b><br>
-                指數未同時站上短中期均線或 5MA 未大於 10MA ➔ 嚴禁買進任何個股或逆勢搶反彈，保留現金靜待大盤重回多頭排列。
+                加權指數未同時站上短中期均線或 5MA 未大於 10MA ➔ 嚴禁買進任何個股或逆勢搶反彈，保留現金靜待大盤重回多頭排列。<br>
+                <span style="font-size:0.86rem; opacity:0.92;">📊 {otc_status_line}</span>
             </div>
             """,
             unsafe_allow_html=True,
@@ -2900,7 +3031,7 @@ def render_live_monitoring_fragment(
 
     render_stage_header(
         f"🎯 選股雷達（Stage 1）：{TOTAL_UNIVERSE} 檔主流標的五道濾網掃描",
-        f"強制對齊大盤交易日 ({latest_dt}) ｜ 排序：近 20 日報酬率 (ROC_20)",
+        f"強制對齊大盤交易日 ({latest_dt}) ｜ {regime_tag} ｜ 排序：近 20 日報酬率 (ROC_20)",
     )
 
     today_str = datetime.datetime.now(TW_TZ).strftime("%Y-%m-%d")
@@ -3201,7 +3332,7 @@ def render_live_monitoring_fragment(
             cmd = str(row.get("尾盤決策指令(13:15)", ""))
             if "🚨" in cmd:
                 return ["background-color: rgba(239, 68, 68, 0.16)"] * len(row)
-            if "⚡" in cmd:
+            if "🟡" in cmd:
                 return ["background-color: rgba(245, 158, 11, 0.16)"] * len(row)
             return [""] * len(row)
 
@@ -3492,6 +3623,7 @@ with tab_spec:
                     {"參數項目": "單筆最大風險 (1R)", "系統設定值": "帳戶總淨值 × 1.25%"},
                     {"參數項目": "單檔資金上限", "系統設定值": "帳戶總淨值 × 33.0%（最多約 3~4 檔）"},
                     {"參數項目": "開倉與分散鐵律", "系統設定值": "每日限新開 1 倉 ＋ 同細分族群限持 1 檔"},
+                    {"參數項目": "C組輔助濾網（櫃買基準）", "系統設定值": "41檔 .TWO 合成基準｜雙綠燈 1.0R 全池；櫃買轉弱切換上市防禦 0.75R"},
                     {"參數項目": "20日均量流動性門檻", "系統設定值": ">= 800 張（800,000 股）"},
                     {"參數項目": "均線乖離率上限", "系統設定值": "10MA 乖離 <= 6.0% ｜ 60MA 乖離 <= 25.0%"},
                     {"參數項目": "初始停損距離區間", "系統設定值": "3.5% ～ 8.0%（進場時鎖定 max(5日低點, 20MA)）"},
