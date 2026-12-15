@@ -261,7 +261,7 @@ OTC_UNIVERSE_CODES = {
 }
 ALL_SECTORS = sorted(list({v[1] for v in STOCK_UNIVERSE.values()}))
 DATA_FILE = "portfolio_data.json"
-HIST_CACHE_PREFIX = ".hist_base_cache_v71_"
+HIST_CACHE_PREFIX = ".hist_base_cache_v72_"
 
 
 def _get_universe_hash() -> str:
@@ -847,9 +847,12 @@ def add_indicators(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def merge_live_bar(
-    hist_df: pd.DataFrame, live_quote: dict, prev_trade_date=None
+    hist_df: pd.DataFrame,
+    live_quote: dict,
+    prev_trade_date=None,
+    is_index: bool = False,
 ) -> tuple:
-    """將即時報價合併進歷史日線 DataFrame，並自動偵測與校正除息跳空缺口"""
+    """將即時報價合併進歷史日線 DataFrame，並自動偵測與校正除息跳空缺口（指數不適用除息扣減）"""
     if hist_df is None or hist_df.empty or not live_quote:
         return hist_df, 0.0, False
 
@@ -862,13 +865,35 @@ def merge_live_bar(
         prior_rows = df[df.index < live_dt]
         if not prior_rows.empty:
             hist_prev_c = float(prior_rows.iloc[-1]["Close"])
-            diff = hist_prev_c - ref_prev
-            if diff > 0.05 and (diff / hist_prev_c) >= 0.005:
-                ex_div_gap = round(diff, 2)
-                for col in ("Open", "High", "Low", "Close"):
-                    df.loc[df.index < live_dt, col] = (
-                        df.loc[df.index < live_dt, col] - ex_div_gap
-                    ).clip(lower=0.01)
+            if is_index:
+                # 大盤指數絕無除息；若歷史日線落後 1 交易日導致前收不一致，自動補齊 T-1 昨收 K 棒確保均線與昨收精準
+                if abs(hist_prev_c - ref_prev) > 0.05:
+                    inferred_prev_dt = (
+                        pd.to_datetime(prev_trade_date)
+                        if (
+                            prev_trade_date is not None
+                            and pd.to_datetime(prev_trade_date) > prior_rows.index[-1]
+                            and pd.to_datetime(prev_trade_date) < live_dt
+                        )
+                        else (live_dt - pd.tseries.offsets.BDay(1))
+                    )
+                    if inferred_prev_dt > prior_rows.index[-1] and inferred_prev_dt < live_dt:
+                        df.loc[inferred_prev_dt] = {
+                            "Open": ref_prev,
+                            "High": ref_prev,
+                            "Low": ref_prev,
+                            "Close": ref_prev,
+                            "Volume": 0.0,
+                        }
+                        df = df.sort_index()
+            else:
+                diff = hist_prev_c - ref_prev
+                if diff > 0.05 and (diff / hist_prev_c) >= 0.005:
+                    ex_div_gap = round(diff, 2)
+                    for col in ("Open", "High", "Low", "Close"):
+                        df.loc[df.index < live_dt, col] = (
+                            df.loc[df.index < live_dt, col] - ex_div_gap
+                        ).clip(lower=0.01)
 
     new_row = pd.DataFrame(
         [
@@ -1229,6 +1254,110 @@ def _fetch_tpex_eod_quotes() -> dict:
         pass
 
     return part
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def _fetch_twse_taiex_eod_official() -> dict:
+    """證交所官方每日加權指數收盤與漲跌點數備援（FMTQIK + MI_5MINS_HIST 雙端點）"""
+    headers = {
+        "User-Agent": "Mozilla/5.0",
+        "Referer": "https://www.twse.com.tw/",
+    }
+    sess = get_twse_session()
+    ohlc_map = {}
+
+    # 讀取當月加權指數日線 OHLC（供與 FMTQIK 官方漲跌點數合併）
+    try:
+        tw_now = datetime.datetime.now(TW_TZ)
+        m_tag = f"{tw_now.year:04d}{tw_now.month:02d}01"
+        r2 = sess.get(
+            f"https://www.twse.com.tw/rwd/zh/afterTrading/MI_5MINS_HIST?date={m_tag}&response=json",
+            headers=headers,
+            timeout=6,
+        )
+        if r2.status_code == 200:
+            p2 = r2.json()
+            rows2 = p2.get("data", []) if p2.get("stat") == "OK" else []
+            for idx_r, row_r in enumerate(rows2):
+                dt_r = _parse_roc_date(row_r[0]) if len(row_r) >= 5 else None
+                if dt_r:
+                    dt_s = dt_r.strftime("%Y-%m-%d")
+                    prev_r = (
+                        _parse_num(rows2[idx_r - 1][4])
+                        if idx_r >= 1
+                        else None
+                    )
+                    ohlc_map[dt_s] = {
+                        "Open": _parse_num(row_r[1]),
+                        "High": _parse_num(row_r[2]),
+                        "Low": _parse_num(row_r[3]),
+                        "Close": _parse_num(row_r[4]),
+                        "Prev_Close": prev_r,
+                    }
+    except Exception:
+        pass
+
+    # 端點 1：每日市場成交資訊（直接含收盤指數與官方漲跌點數）
+    try:
+        r1 = sess.get(
+            "https://www.twse.com.tw/rwd/zh/afterTrading/FMTQIK?response=json",
+            headers=headers,
+            timeout=6,
+        )
+        if r1.status_code == 200:
+            p1 = r1.json()
+            rows = p1.get("data", []) if p1.get("stat") == "OK" else []
+            if rows:
+                last_r = rows[-1]
+                dt = _parse_roc_date(last_r[0])
+                close_px = _parse_num(last_r[4])
+                chg_v = _parse_signed_change(last_r[5])
+                if dt and close_px is not None and chg_v is not None:
+                    dt_s = dt.strftime("%Y-%m-%d")
+                    prev_y = round(close_px - chg_v, 4)
+                    bar = ohlc_map.get(dt_s, {})
+                    o_px = bar.get("Open") or close_px
+                    h_px = bar.get("High") or close_px
+                    l_px = bar.get("Low") or close_px
+                    return {
+                        "name": "發行量加權股價指數",
+                        "date": dt_s,
+                        "time": "13:30:00",
+                        "Open": o_px,
+                        "High": max(h_px, close_px, o_px),
+                        "Low": min(l_px, close_px, o_px),
+                        "Close": close_px,
+                        "Prev_Close": prev_y,
+                        "has_ref": True,
+                        "Volume": 0.0,
+                    }
+    except Exception:
+        pass
+
+    # 端點 2：若 FMTQIK 暫時無回應，直接回傳 MI_5MINS_HIST 最新一筆
+    if ohlc_map:
+        latest_s = sorted(ohlc_map.keys())[-1]
+        bar = ohlc_map[latest_s]
+        c_px = bar.get("Close")
+        if c_px is not None:
+            o_px = bar.get("Open") or c_px
+            h_px = bar.get("High") or c_px
+            l_px = bar.get("Low") or c_px
+            prev_y = bar.get("Prev_Close")
+            return {
+                "name": "發行量加權股價指數",
+                "date": latest_s,
+                "time": "13:30:00",
+                "Open": o_px,
+                "High": max(h_px, c_px, o_px),
+                "Low": min(l_px, c_px, o_px),
+                "Close": c_px,
+                "Prev_Close": prev_y or c_px,
+                "has_ref": (prev_y is not None),
+                "Volume": 0.0,
+            }
+
+    return {}
 
 
 @st.cache_data(ttl=1800, show_spinner=False)
@@ -1975,6 +2104,17 @@ def fetch_realtime_quotes_cached(
                 quote_source = "證交所／櫃買官方日收盤"
 
         final_missing = target_codes - set(live_map.keys())
+        if is_off_hours:
+            taiex_eod = _fetch_twse_taiex_eod_official()
+            if taiex_eod:
+                existing_twii = live_map.get("^TWII")
+                if (
+                    not existing_twii
+                    or not existing_twii.get("has_ref")
+                    or taiex_eod["date"] > existing_twii.get("date", "")
+                ):
+                    live_map["^TWII"] = taiex_eod
+
         if is_off_hours and (final_missing or "^TWII" not in live_map):
             mis_backup = fetch_twse_realtime_quotes_parallel(
                 extra_codes_tuple,
@@ -2066,7 +2206,7 @@ def scan_stage2_vectorized(
         0.0,
     )
 
-    # 與測試版對齊：依歷史日線最後日期判斷盤中追加或盤後覆寫，避免盤後重複計入今日收盤價
+    # 依歷史日線最後日期判斷盤中追加或盤後覆寫，避免盤後重複計入今日收盤價
     for i in range(n):
         c = codes[i]
         yf_sym = f"{c}.TW" if f"{c}.TW" in stock_hist_dict else f"{c}.TWO"
@@ -2257,6 +2397,7 @@ def scan_stage2_vectorized(
 
     return passed_rows, watch_rows, stale_stocks, vec_ex_div_notes, gap_fill_stocks
 
+
 ### ==========================================================
 ### 6. 套用專業 CSS 與側邊欄控制面板（獨立於自動輪詢外防止中斷）
 ### ==========================================================
@@ -2302,6 +2443,7 @@ if st.sidebar.button(
     clear_disk_hist_cache()
     fetch_historical_base_data.clear()
     fetch_realtime_quotes_cached.clear()
+    _fetch_twse_taiex_eod_official.clear()
     _fetch_all_official_eod_raw.clear()
     _fetch_all_official_eod_safe.clear()
     st.rerun()
@@ -2428,7 +2570,7 @@ def render_live_monitoring_fragment(
 
     if "^TWII" in live_map:
         taiex_base, _, _ = merge_live_bar(
-            taiex_base, live_map["^TWII"], prev_trade_date
+            taiex_base, live_map["^TWII"], prev_trade_date, is_index=True
         )
     taiex = add_indicators(taiex_base)
 
@@ -2673,6 +2815,7 @@ def render_live_monitoring_fragment(
             key="fast_refresh_btn",
         ):
             fetch_realtime_quotes_cached.clear()
+            _fetch_twse_taiex_eod_official.clear()
             _fetch_all_official_eod_raw.clear()
             _fetch_all_official_eod_safe.clear()
             st.rerun()
@@ -2690,10 +2833,20 @@ def render_live_monitoring_fragment(
         and (idx["MA5"] > idx["MA10"])
     )
 
-    idx_chg = float(idx["Close"] - idx["Prev_Close"])
+    twii_live = live_map.get("^TWII", {})
+    official_prev = (
+        float(twii_live["Prev_Close"])
+        if (
+            twii_live.get("has_ref")
+            and float(twii_live.get("Prev_Close", 0)) > 0
+            and str(twii_live.get("date", "")).strip() == latest_dt
+        )
+        else float(idx["Prev_Close"])
+    )
+    idx_chg = float(idx["Close"]) - official_prev
     idx_chg_pct = (
-        (idx_chg / float(idx["Prev_Close"]) * 100)
-        if float(idx["Prev_Close"]) > 0
+        (idx_chg / official_prev * 100.0)
+        if official_prev > 0
         else 0.0
     )
 
