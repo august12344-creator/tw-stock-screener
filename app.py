@@ -293,6 +293,13 @@ def inject_pro_css():
         div[data-testid="stMetric"]:hover {
             border-color: rgba(59, 130, 246, 0.55);
         }
+        div[data-testid="stExpander"] {
+            border: 1px solid rgba(148, 163, 184, 0.25);
+            border-radius: 10px;
+            background-color: rgba(148, 163, 184, 0.03);
+            margin-top: 8px;
+            margin-bottom: 10px;
+        }
         div[data-testid="stMetricValue"] {
             font-variant-numeric: tabular-nums;
             font-weight: 700;
@@ -3403,104 +3410,122 @@ def render_live_monitoring_fragment(
     r1_c5.metric("20MA (月線)", f"{idx['MA20']:,.2f}")
     r1_c6.metric("60MA (季線)", f"{idx['MA60']:,.2f}")
 
-    # ==================== 第 2 列：櫃買指數 (TPEx) ====================
-    r2_c1, r2_c2, r2_c3, r2_c4, r2_c5, r2_c6 = st.columns(6)
+    # 組合折疊列即時摘要標題（預設收合只看加權，點擊可隨時展開櫃買與臺指期）
     if not otc_df.empty:
-        otc_idx = otc_df.iloc[-1]
-        twoii_live = live_map.get("^TWOII", {})
-        otc_latest_dt = otc_df.index[-1].strftime("%Y-%m-%d")
-        otc_official_prev = (
-            float(twoii_live["Prev_Close"])
-            if (
-                twoii_live.get("has_ref")
-                and float(twoii_live.get("Prev_Close", 0)) > 0
-                and str(twoii_live.get("date", "")).strip() == otc_latest_dt
+        _otc_sum_px = f"櫃買 {float(otc_df.iloc[-1]['Close']):,.2f}"
+    else:
+        _otc_sum_px = f"櫃買基準 {otc_bench['close']:,.2f}"
+    _otc_sum_light = "🟢" if otc_bull else "🔴"
+
+    if txf_info and float(txf_info.get("price", 0)) > 0:
+        _txf_sum_px = f"{txf_info['name']}({txf_info['session']}) {float(txf_info['price']):,.0f}"
+    elif not txf_df.empty:
+        _txf_sum_px = f"臺指期 {float(txf_df.iloc[-1]['Close']):,.0f}"
+    else:
+        _txf_sum_px = "臺指期 暫無報價"
+
+    _expander_label = (
+        f"展開櫃買指數 (TPEx) 與臺指期明細（{_otc_sum_light} {_otc_sum_px} ｜ {_txf_sum_px}）"
+    )
+    with st.expander(_expander_label, expanded=False):
+        # ==================== 第 2 列：櫃買指數 (TPEx) ====================
+        r2_c1, r2_c2, r2_c3, r2_c4, r2_c5, r2_c6 = st.columns(6)
+        if not otc_df.empty:
+            otc_idx = otc_df.iloc[-1]
+            twoii_live = live_map.get("^TWOII", {})
+            otc_latest_dt = otc_df.index[-1].strftime("%Y-%m-%d")
+            otc_official_prev = (
+                float(twoii_live["Prev_Close"])
+                if (
+                    twoii_live.get("has_ref")
+                    and float(twoii_live.get("Prev_Close", 0)) > 0
+                    and str(twoii_live.get("date", "")).strip() == otc_latest_dt
+                )
+                else float(otc_idx["Prev_Close"])
             )
-            else float(otc_idx["Prev_Close"])
-        )
-        otc_chg_v = float(otc_idx["Close"]) - otc_official_prev
-        otc_chg_p = (
-            (otc_chg_v / otc_official_prev * 100.0)
-            if otc_official_prev > 0
-            else 0.0
-        )
-        otc_bias20 = (
-            ((float(otc_idx["Close"]) - float(otc_idx["MA20"])) / float(otc_idx["MA20"]) * 100.0)
-            if float(otc_idx["MA20"]) > 0
-            else 0.0
-        )
-        r2_c1.metric(
-            "櫃買指數 (TPEx)",
-            f"{otc_idx['Close']:,.2f}",
-            f"{otc_chg_v:+.2f} ({otc_chg_p:+.2f}%)",
-        )
-        r2_c2.metric(
-            "櫃買濾網燈號",
-            "🟢 多頭 (1.0R)" if otc_bull else "🔴 轉弱 (0.75R)",
-            f"距月線 {otc_bias20:+.2f}%",
-        )
-        r2_c3.metric("5MA (週線)", f"{otc_idx['MA5']:,.2f}")
-        r2_c4.metric("10MA (雙週線)", f"{otc_idx['MA10']:,.2f}")
-        r2_c5.metric("20MA (月線)", f"{otc_idx['MA20']:,.2f}")
-        r2_c6.metric("60MA (季線)", f"{otc_idx['MA60']:,.2f}")
-    else:
-        r2_c1.metric(
-            "櫃買基準 (41檔合成)",
-            f"{otc_bench['close']:,.2f}",
-            f"{otc_bench['chg_pct']:+.2f}%",
-        )
-        r2_c2.metric(
-            "櫃買濾網燈號",
-            "🟢 多頭 (1.0R)" if otc_bull else "🔴 轉弱 (0.75R)",
-            "41檔 .TWO 等權",
-        )
-        r2_c3.metric("5MA (週線)", f"{otc_bench['ma5']:,.2f}")
-        r2_c4.metric("10MA (雙週線)", f"{otc_bench['ma10']:,.2f}")
-        r2_c5.metric("20MA (月線)", f"{otc_bench['ma20']:,.2f}")
-        r2_c6.metric("60MA (季線)", "載入中")
+            otc_chg_v = float(otc_idx["Close"]) - otc_official_prev
+            otc_chg_p = (
+                (otc_chg_v / otc_official_prev * 100.0)
+                if otc_official_prev > 0
+                else 0.0
+            )
+            otc_bias20 = (
+                ((float(otc_idx["Close"]) - float(otc_idx["MA20"])) / float(otc_idx["MA20"]) * 100.0)
+                if float(otc_idx["MA20"]) > 0
+                else 0.0
+            )
+            r2_c1.metric(
+                "櫃買指數 (TPEx)",
+                f"{otc_idx['Close']:,.2f}",
+                f"{otc_chg_v:+.2f} ({otc_chg_p:+.2f}%)",
+            )
+            r2_c2.metric(
+                "櫃買濾網燈號",
+                "🟢 多頭 (1.0R)" if otc_bull else "🔴 轉弱 (0.75R)",
+                f"距月線 {otc_bias20:+.2f}%",
+            )
+            r2_c3.metric("5MA (週線)", f"{otc_idx['MA5']:,.2f}")
+            r2_c4.metric("10MA (雙週線)", f"{otc_idx['MA10']:,.2f}")
+            r2_c5.metric("20MA (月線)", f"{otc_idx['MA20']:,.2f}")
+            r2_c6.metric("60MA (季線)", f"{otc_idx['MA60']:,.2f}")
+        else:
+            r2_c1.metric(
+                "櫃買基準 (41檔合成)",
+                f"{otc_bench['close']:,.2f}",
+                f"{otc_bench['chg_pct']:+.2f}%",
+            )
+            r2_c2.metric(
+                "櫃買濾網燈號",
+                "🟢 多頭 (1.0R)" if otc_bull else "🔴 轉弱 (0.75R)",
+                "41檔 .TWO 等權",
+            )
+            r2_c3.metric("5MA (週線)", f"{otc_bench['ma5']:,.2f}")
+            r2_c4.metric("10MA (雙週線)", f"{otc_bench['ma10']:,.2f}")
+            r2_c5.metric("20MA (月線)", f"{otc_bench['ma20']:,.2f}")
+            r2_c6.metric("60MA (季線)", "載入中")
 
-    # ==================== 第 3 列：臺指期近月 (TXF) ====================
-    r3_c1, r3_c2, r3_c3, r3_c4, r3_c5, r3_c6 = st.columns(6)
-    if not txf_df.empty:
-        txf_idx = txf_df.iloc[-1]
-        txf_price = float(txf_info["price"]) if txf_info else float(txf_idx["Close"])
-        txf_diff_v = (
-            float(txf_info["diff"])
-            if txf_info
-            else (float(txf_idx["Close"]) - float(txf_idx["Prev_Close"]))
-        )
-        txf_prev_ref = txf_price - txf_diff_v
-        txf_diff_p = (txf_diff_v / txf_prev_ref * 100.0) if txf_prev_ref > 0 else 0.0
-        txf_title = (
-            f"{txf_info['name']} ({txf_info['session']})"
-            if txf_info
-            else "臺指期近月 (收盤)"
-        )
-        spread = txf_price - float(idx["Close"])
-        spread_pct = (spread / float(idx["Close"]) * 100.0) if float(idx["Close"]) > 0 else 0.0
-        spread_label = "正價差" if spread >= 0 else "逆價差"
+        # ==================== 第 3 列：臺指期近月 (TXF) ====================
+        r3_c1, r3_c2, r3_c3, r3_c4, r3_c5, r3_c6 = st.columns(6)
+        if not txf_df.empty:
+            txf_idx = txf_df.iloc[-1]
+            txf_price = float(txf_info["price"]) if txf_info else float(txf_idx["Close"])
+            txf_diff_v = (
+                float(txf_info["diff"])
+                if txf_info
+                else (float(txf_idx["Close"]) - float(txf_idx["Prev_Close"]))
+            )
+            txf_prev_ref = txf_price - txf_diff_v
+            txf_diff_p = (txf_diff_v / txf_prev_ref * 100.0) if txf_prev_ref > 0 else 0.0
+            txf_title = (
+                f"{txf_info['name']} ({txf_info['session']})"
+                if txf_info
+                else "臺指期近月 (收盤)"
+            )
+            spread = txf_price - float(idx["Close"])
+            spread_pct = (spread / float(idx["Close"]) * 100.0) if float(idx["Close"]) > 0 else 0.0
+            spread_label = "正價差" if spread >= 0 else "逆價差"
 
-        r3_c1.metric(
-            txf_title,
-            f"{txf_price:,.0f}",
-            f"{txf_diff_v:+.0f} ({txf_diff_p:+.2f}%)",
-        )
-        r3_c2.metric(
-            "期現貨價差",
-            f"{spread:+.0f} 點",
-            f"{spread_label} ({spread_pct:+.2f}%)",
-        )
-        r3_c3.metric("5MA (週線)", f"{txf_idx['MA5']:,.0f}")
-        r3_c4.metric("10MA (雙週線)", f"{txf_idx['MA10']:,.0f}")
-        r3_c5.metric("20MA (月線)", f"{txf_idx['MA20']:,.0f}")
-        r3_c6.metric("60MA (季線)", f"{txf_idx['MA60']:,.0f}")
-    else:
-        r3_c1.metric("臺指期近月", "暫無報價", "連線逾時")
-        r3_c2.metric("期現貨價差", "-", "待報價同步")
-        r3_c3.metric("5MA (週線)", "-")
-        r3_c4.metric("10MA (雙週線)", "-")
-        r3_c5.metric("20MA (月線)", "-")
-        r3_c6.metric("60MA (季線)", "-")
+            r3_c1.metric(
+                txf_title,
+                f"{txf_price:,.0f}",
+                f"{txf_diff_v:+.0f} ({txf_diff_p:+.2f}%)",
+            )
+            r3_c2.metric(
+                "期現貨價差",
+                f"{spread:+.0f} 點",
+                f"{spread_label} ({spread_pct:+.2f}%)",
+            )
+            r3_c3.metric("5MA (週線)", f"{txf_idx['MA5']:,.0f}")
+            r3_c4.metric("10MA (雙週線)", f"{txf_idx['MA10']:,.0f}")
+            r3_c5.metric("20MA (月線)", f"{txf_idx['MA20']:,.0f}")
+            r3_c6.metric("60MA (季線)", f"{txf_idx['MA60']:,.0f}")
+        else:
+            r3_c1.metric("臺指期近月", "暫無報價", "連線逾時")
+            r3_c2.metric("期現貨價差", "-", "待報價同步")
+            r3_c3.metric("5MA (週線)", "-")
+            r3_c4.metric("10MA (雙週線)", "-")
+            r3_c5.metric("20MA (月線)", "-")
+            r3_c6.metric("60MA (季線)", "-")
 
     if is_pre_open:
         st.info(
