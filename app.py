@@ -293,13 +293,6 @@ def inject_pro_css():
         div[data-testid="stMetric"]:hover {
             border-color: rgba(59, 130, 246, 0.55);
         }
-        div[data-testid="stExpander"] {
-            border: 1px solid rgba(148, 163, 184, 0.25);
-            border-radius: 10px;
-            background-color: rgba(148, 163, 184, 0.03);
-            margin-top: 8px;
-            margin-bottom: 10px;
-        }
         div[data-testid="stMetricValue"] {
             font-variant-numeric: tabular-nums;
             font-weight: 700;
@@ -310,6 +303,122 @@ def inject_pro_css():
             opacity: 0.85;
             font-weight: 600;
         }
+
+        /* ==============================================================
+           大盤儀表板 CSS 區塊（鎖定雙區網格、字級階層與 st.expander 內外邊距一致）
+           ============================================================== */
+        div.element-container:has(.mkt-grid-marker) {
+            display: none !important;
+            margin: 0 !important;
+            padding: 0 !important;
+        }
+        div.element-container:has(.mkt-grid-marker) + div[data-testid="stHorizontalBlock"] {
+            display: grid !important;
+            grid-template-columns: repeat(2, minmax(176px, 1.14fr)) repeat(4, minmax(132px, 1fr)) !important;
+            gap: 10px !important;
+            align-items: stretch !important;
+            width: 100% !important;
+            margin: 0 !important;
+        }
+        div.element-container:has(.mkt-grid-sub) + div[data-testid="stHorizontalBlock"] {
+            margin-bottom: 10px !important;
+        }
+        div.element-container:has(.mkt-grid-sub) + div[data-testid="stHorizontalBlock"]:last-child {
+            margin-bottom: 0 !important;
+        }
+        div.element-container:has(.mkt-grid-marker) + div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"] {
+            width: 100% !important;
+            min-width: 0 !important;
+            flex: unset !important;
+            display: flex !important;
+            flex-direction: column !important;
+        }
+        div.element-container:has(.mkt-grid-marker) + div[data-testid="stHorizontalBlock"] div[data-testid="stMetric"] {
+            height: 100% !important;
+            min-height: 92px !important;
+            box-sizing: border-box !important;
+            padding: 11px 14px !important;
+            display: flex !important;
+            flex-direction: column !important;
+            justify-content: center !important;
+        }
+        /* 左區（第 1、2 欄主卡區）與右區（第 3～6 欄均線區）視覺區隔 */
+        div.element-container:has(.mkt-grid-marker) + div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"]:nth-child(-n+2) div[data-testid="stMetric"] {
+            background-color: rgba(59, 130, 246, 0.065) !important;
+            border-color: rgba(59, 130, 246, 0.30) !important;
+        }
+        div.element-container:has(.mkt-grid-marker) + div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"]:nth-child(2) {
+            padding-right: 4px !important;
+            border-right: 1px dashed rgba(148, 163, 184, 0.32) !important;
+        }
+        /* 字級階層鎖定（主卡區 vs 均線區，st.expander 展開內外字級完全一致） */
+        div.element-container:has(.mkt-grid-marker) + div[data-testid="stHorizontalBlock"] div[data-testid="stMetricLabel"] {
+            font-size: 0.82rem !important;
+            line-height: 1.3 !important;
+            font-weight: 600 !important;
+            opacity: 0.86 !important;
+            white-space: nowrap !important;
+            overflow: hidden !important;
+            text-overflow: ellipsis !important;
+        }
+        div.element-container:has(.mkt-grid-marker) + div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"]:nth-child(-n+2) div[data-testid="stMetricValue"] {
+            font-size: 1.44rem !important;
+            line-height: 1.22 !important;
+            font-weight: 800 !important;
+            font-variant-numeric: tabular-nums !important;
+        }
+        div.element-container:has(.mkt-grid-marker) + div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"]:nth-child(n+3) div[data-testid="stMetricValue"] {
+            font-size: 1.28rem !important;
+            line-height: 1.25 !important;
+            font-weight: 700 !important;
+            font-variant-numeric: tabular-nums !important;
+        }
+        div.element-container:has(.mkt-grid-marker) + div[data-testid="stHorizontalBlock"] div[data-testid="stMetricDelta"] {
+            font-size: 0.82rem !important;
+            line-height: 1.25 !important;
+            font-weight: 600 !important;
+            font-variant-numeric: tabular-nums !important;
+        }
+        /* st.expander 內外邊距一致化（消除展開區左右內縮落差，確保三列六欄垂直精準對齊） */
+        div[data-testid="stExpander"] {
+            border: 1px solid rgba(148, 163, 184, 0.25);
+            border-radius: 10px;
+            background-color: rgba(148, 163, 184, 0.03);
+            margin-top: 10px !important;
+            margin-bottom: 12px !important;
+            padding: 0 !important;
+        }
+        div[data-testid="stExpander"] > details {
+            border: none !important;
+            margin: 0 !important;
+            padding: 0 !important;
+        }
+        div[data-testid="stExpander"] > details > summary {
+            padding: 10px 14px !important;
+            font-size: 0.86rem !important;
+            font-weight: 650 !important;
+            line-height: 1.4 !important;
+        }
+        div[data-testid="stExpander"] div[data-testid="stExpanderDetails"],
+        div[data-testid="stExpander"] > details > div {
+            padding: 4px 0 6px 0 !important;
+            margin: 0 !important;
+        }
+        @media (max-width: 1180px) {
+            div.element-container:has(.mkt-grid-marker) + div[data-testid="stHorizontalBlock"] {
+                grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+            }
+            div.element-container:has(.mkt-grid-marker) + div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"]:nth-child(2) {
+                padding-right: 0 !important;
+                border-right: none !important;
+            }
+        }
+        @media (max-width: 680px) {
+            div.element-container:has(.mkt-grid-marker) + div[data-testid="stHorizontalBlock"] {
+                grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+            }
+        }
+
         .terminal-banner {
             background: linear-gradient(135deg, #0f172a 0%, #1e293b 65%, #0f2942 100%);
             border: 1px solid rgba(56, 189, 248, 0.28);
@@ -3461,161 +3570,197 @@ def render_live_monitoring_fragment(
             "建議點擊左側「🗄️ 重載 200 檔歷史日線基期」以確保 5 日低點完全精準。"
         )
 
-    twii_live = live_map.get("^TWII", {})
-    official_prev = (
-        float(twii_live["Prev_Close"])
-        if (
-            twii_live.get("has_ref")
-            and float(twii_live.get("Prev_Close", 0)) > 0
-            and str(twii_live.get("date", "")).strip() == latest_dt
+    # ==============================================================
+    # 大盤三列渲染函式與呼叫區塊（加權主卡 ＋「櫃買與臺指期明細」展開區）
+    # ==============================================================
+    def _render_market_grid_row(
+        primary_card: tuple,
+        status_card: tuple,
+        ma_cards: tuple,
+        is_sub_row: bool = False,
+    ):
+        marker_cls = "mkt-grid-marker mkt-grid-sub" if is_sub_row else "mkt-grid-marker mkt-grid-main"
+        st.markdown(f'<span class="{marker_cls}"></span>', unsafe_allow_html=True)
+        c1, c2, c3, c4, c5, c6 = st.columns(6)
+        c1.metric(primary_card[0], primary_card[1], primary_card[2])
+        c2.metric(status_card[0], status_card[1], status_card[2])
+        c3.metric("5MA (週線)", ma_cards[0])
+        c4.metric("10MA (雙週線)", ma_cards[1])
+        c5.metric("20MA (月線)", ma_cards[2])
+        c6.metric("60MA (季線)", ma_cards[3])
+
+    def _render_market_dashboard_three_rows():
+        # 第 1 列：加權指數主卡區（TAIEX）
+        twii_live = live_map.get("^TWII", {})
+        official_prev = (
+            float(twii_live["Prev_Close"])
+            if (
+                twii_live.get("has_ref")
+                and float(twii_live.get("Prev_Close", 0)) > 0
+                and str(twii_live.get("date", "")).strip() == latest_dt
+            )
+            else float(idx["Prev_Close"])
         )
-        else float(idx["Prev_Close"])
-    )
-    idx_chg = float(idx["Close"]) - official_prev
-    idx_chg_pct = (
-        (idx_chg / official_prev * 100.0)
-        if official_prev > 0
-        else 0.0
-    )
+        idx_chg = float(idx["Close"]) - official_prev
+        idx_chg_pct = (idx_chg / official_prev * 100.0) if official_prev > 0 else 0.0
+        taiex_bias20 = (
+            ((float(idx["Close"]) - float(idx["MA20"])) / float(idx["MA20"]) * 100.0)
+            if float(idx["MA20"]) > 0
+            else 0.0
+        )
 
-    # ==================== 第 1 列：加權指數 (TAIEX) ====================
-    taiex_bias20 = (
-        ((float(idx["Close"]) - float(idx["MA20"])) / float(idx["MA20"]) * 100.0)
-        if float(idx["MA20"]) > 0
-        else 0.0
-    )
-    r1_c1, r1_c2, r1_c3, r1_c4, r1_c5, r1_c6 = st.columns(6)
-    r1_c1.metric(
-        "加權指數 (TAIEX)",
-        f"{idx['Close']:,.2f}",
-        f"{idx_chg:+.2f} ({idx_chg_pct:+.2f}%)",
-    )
-    r1_c2.metric(
-        "大盤多空位階",
-        "🟢 多頭綠燈" if bull_switch else "🔴 偏空紅燈",
-        f"距月線 {taiex_bias20:+.2f}%",
-    )
-    r1_c3.metric("5MA (週線)", f"{idx['MA5']:,.2f}")
-    r1_c4.metric("10MA (雙週線)", f"{idx['MA10']:,.2f}")
-    r1_c5.metric("20MA (月線)", f"{idx['MA20']:,.2f}")
-    r1_c6.metric("60MA (季線)", f"{idx['MA60']:,.2f}")
+        _render_market_grid_row(
+            primary_card=(
+                "加權指數 (TAIEX)",
+                f"{idx['Close']:,.2f}",
+                f"{idx_chg:+.2f} ({idx_chg_pct:+.2f}%)",
+            ),
+            status_card=(
+                "大盤多空位階",
+                "🟢 多頭綠燈" if bull_switch else "🔴 偏空紅燈",
+                f"距月線 {taiex_bias20:+.2f}%",
+            ),
+            ma_cards=(
+                f"{idx['MA5']:,.2f}",
+                f"{idx['MA10']:,.2f}",
+                f"{idx['MA20']:,.2f}",
+                f"{idx['MA60']:,.2f}",
+            ),
+            is_sub_row=False,
+        )
 
-    # 組合折疊列即時摘要標題（預設收合只看加權，點擊可隨時展開櫃買與臺指期）
-    if not otc_df.empty:
-        _otc_sum_px = f"櫃買 {float(otc_df.iloc[-1]['Close']):,.2f}"
-    else:
-        _otc_sum_px = f"櫃買基準 {otc_bench['close']:,.2f}"
-    _otc_sum_light = "🟢" if otc_bull else "🔴"
-
-    if txf_info and float(txf_info.get("price", 0)) > 0:
-        _txf_sum_px = f"{txf_info['name']}({txf_info['session']}) {float(txf_info['price']):,.0f}"
-    elif not txf_df.empty:
-        _txf_sum_px = f"臺指期 {float(txf_df.iloc[-1]['Close']):,.0f}"
-    else:
-        _txf_sum_px = "臺指期 暫無報價"
-
-    _expander_label = (
-        f"展開櫃買指數 (TPEx) 與臺指期明細（{_otc_sum_light} {_otc_sum_px} ｜ {_txf_sum_px}）"
-    )
-    with st.expander(_expander_label, expanded=False):
-        # ==================== 第 2 列：櫃買指數 (TPEx) ====================
-        r2_c1, r2_c2, r2_c3, r2_c4, r2_c5, r2_c6 = st.columns(6)
+        # 組合展開列即時摘要標題（預設收合僅顯示加權主卡，點擊展開櫃買與臺指期明細）
         if not otc_df.empty:
-            otc_idx = otc_df.iloc[-1]
-            twoii_live = live_map.get("^TWOII", {})
-            otc_latest_dt = otc_df.index[-1].strftime("%Y-%m-%d")
-            otc_official_prev = (
-                float(twoii_live["Prev_Close"])
-                if (
-                    twoii_live.get("has_ref")
-                    and float(twoii_live.get("Prev_Close", 0)) > 0
-                    and str(twoii_live.get("date", "")).strip() == otc_latest_dt
+            _otc_sum_px = f"櫃買 {float(otc_df.iloc[-1]['Close']):,.2f}"
+        else:
+            _otc_sum_px = f"櫃買基準 {otc_bench['close']:,.2f}"
+        _otc_sum_light = "🟢" if otc_bull else "🔴"
+
+        if txf_info and float(txf_info.get("price", 0)) > 0:
+            _txf_sum_px = f"{txf_info['name']}({txf_info['session']}) {float(txf_info['price']):,.0f}"
+        elif not txf_df.empty:
+            _txf_sum_px = f"臺指期 {float(txf_df.iloc[-1]['Close']):,.0f}"
+        else:
+            _txf_sum_px = "臺指期 暫無報價"
+
+        expander_label = (
+            f"📊 櫃買與臺指期明細（{_otc_sum_light} {_otc_sum_px} ｜ {_txf_sum_px}）"
+        )
+        with st.expander(expander_label, expanded=False):
+            # 第 2 列：櫃買指數 (TPEx)
+            if not otc_df.empty:
+                otc_idx = otc_df.iloc[-1]
+                twoii_live = live_map.get("^TWOII", {})
+                otc_latest_dt = otc_df.index[-1].strftime("%Y-%m-%d")
+                otc_official_prev = (
+                    float(twoii_live["Prev_Close"])
+                    if (
+                        twoii_live.get("has_ref")
+                        and float(twoii_live.get("Prev_Close", 0)) > 0
+                        and str(twoii_live.get("date", "")).strip() == otc_latest_dt
+                    )
+                    else float(otc_idx["Prev_Close"])
                 )
-                else float(otc_idx["Prev_Close"])
-            )
-            otc_chg_v = float(otc_idx["Close"]) - otc_official_prev
-            otc_chg_p = (
-                (otc_chg_v / otc_official_prev * 100.0)
-                if otc_official_prev > 0
-                else 0.0
-            )
-            otc_bias20 = (
-                ((float(otc_idx["Close"]) - float(otc_idx["MA20"])) / float(otc_idx["MA20"]) * 100.0)
-                if float(otc_idx["MA20"]) > 0
-                else 0.0
-            )
-            r2_c1.metric(
-                "櫃買指數 (TPEx)",
-                f"{otc_idx['Close']:,.2f}",
-                f"{otc_chg_v:+.2f} ({otc_chg_p:+.2f}%)",
-            )
-            r2_c2.metric(
-                "櫃買濾網燈號",
-                "🟢 多頭 (1.0R)" if otc_bull else "🔴 轉弱 (0.75R)",
-                f"距月線 {otc_bias20:+.2f}%",
-            )
-            r2_c3.metric("5MA (週線)", f"{otc_idx['MA5']:,.2f}")
-            r2_c4.metric("10MA (雙週線)", f"{otc_idx['MA10']:,.2f}")
-            r2_c5.metric("20MA (月線)", f"{otc_idx['MA20']:,.2f}")
-            r2_c6.metric("60MA (季線)", f"{otc_idx['MA60']:,.2f}")
-        else:
-            r2_c1.metric(
-                "櫃買基準 (41檔合成)",
-                f"{otc_bench['close']:,.2f}",
-                f"{otc_bench['chg_pct']:+.2f}%",
-            )
-            r2_c2.metric(
-                "櫃買濾網燈號",
-                "🟢 多頭 (1.0R)" if otc_bull else "🔴 轉弱 (0.75R)",
-                "41檔 .TWO 等權",
-            )
-            r2_c3.metric("5MA (週線)", f"{otc_bench['ma5']:,.2f}")
-            r2_c4.metric("10MA (雙週線)", f"{otc_bench['ma10']:,.2f}")
-            r2_c5.metric("20MA (月線)", f"{otc_bench['ma20']:,.2f}")
-            r2_c6.metric("60MA (季線)", "載入中")
+                otc_chg_v = float(otc_idx["Close"]) - otc_official_prev
+                otc_chg_p = (
+                    (otc_chg_v / otc_official_prev * 100.0)
+                    if otc_official_prev > 0
+                    else 0.0
+                )
+                otc_bias20 = (
+                    ((float(otc_idx["Close"]) - float(otc_idx["MA20"])) / float(otc_idx["MA20"]) * 100.0)
+                    if float(otc_idx["MA20"]) > 0
+                    else 0.0
+                )
+                _render_market_grid_row(
+                    primary_card=(
+                        "櫃買指數 (TPEx)",
+                        f"{otc_idx['Close']:,.2f}",
+                        f"{otc_chg_v:+.2f} ({otc_chg_p:+.2f}%)",
+                    ),
+                    status_card=(
+                        "櫃買濾網燈號",
+                        "🟢 多頭 (1.0R)" if otc_bull else "🔴 轉弱 (0.75R)",
+                        f"距月線 {otc_bias20:+.2f}%",
+                    ),
+                    ma_cards=(
+                        f"{otc_idx['MA5']:,.2f}",
+                        f"{otc_idx['MA10']:,.2f}",
+                        f"{otc_idx['MA20']:,.2f}",
+                        f"{otc_idx['MA60']:,.2f}",
+                    ),
+                    is_sub_row=True,
+                )
+            else:
+                _render_market_grid_row(
+                    primary_card=(
+                        "櫃買基準 (41檔合成)",
+                        f"{otc_bench['close']:,.2f}",
+                        f"{otc_bench['chg_pct']:+.2f}%",
+                    ),
+                    status_card=(
+                        "櫃買濾網燈號",
+                        "🟢 多頭 (1.0R)" if otc_bull else "🔴 轉弱 (0.75R)",
+                        "41檔 .TWO 等權",
+                    ),
+                    ma_cards=(
+                        f"{otc_bench['ma5']:,.2f}",
+                        f"{otc_bench['ma10']:,.2f}",
+                        f"{otc_bench['ma20']:,.2f}",
+                        "載入中",
+                    ),
+                    is_sub_row=True,
+                )
 
-        # ==================== 第 3 列：臺指期近月 (TXF) ====================
-        r3_c1, r3_c2, r3_c3, r3_c4, r3_c5, r3_c6 = st.columns(6)
-        if not txf_df.empty:
-            txf_idx = txf_df.iloc[-1]
-            txf_price = float(txf_info["price"]) if txf_info else float(txf_idx["Close"])
-            txf_diff_v = (
-                float(txf_info["diff"])
-                if txf_info
-                else (float(txf_idx["Close"]) - float(txf_idx["Prev_Close"]))
-            )
-            txf_prev_ref = txf_price - txf_diff_v
-            txf_diff_p = (txf_diff_v / txf_prev_ref * 100.0) if txf_prev_ref > 0 else 0.0
-            txf_title = (
-                f"{txf_info['name']} ({txf_info['session']})"
-                if txf_info
-                else "臺指期近月 (收盤)"
-            )
-            spread = txf_price - float(idx["Close"])
-            spread_pct = (spread / float(idx["Close"]) * 100.0) if float(idx["Close"]) > 0 else 0.0
-            spread_label = "正價差" if spread >= 0 else "逆價差"
+            # 第 3 列：臺指期近月 (TXF)
+            if not txf_df.empty:
+                txf_idx = txf_df.iloc[-1]
+                txf_price = float(txf_info["price"]) if txf_info else float(txf_idx["Close"])
+                txf_diff_v = (
+                    float(txf_info["diff"])
+                    if txf_info
+                    else (float(txf_idx["Close"]) - float(txf_idx["Prev_Close"]))
+                )
+                txf_prev_ref = txf_price - txf_diff_v
+                txf_diff_p = (txf_diff_v / txf_prev_ref * 100.0) if txf_prev_ref > 0 else 0.0
+                txf_title = (
+                    f"{txf_info['name']} ({txf_info['session']})"
+                    if txf_info
+                    else "臺指期近月 (收盤)"
+                )
+                spread = txf_price - float(idx["Close"])
+                spread_pct = (spread / float(idx["Close"]) * 100.0) if float(idx["Close"]) > 0 else 0.0
+                spread_label = "正價差" if spread >= 0 else "逆價差"
 
-            r3_c1.metric(
-                txf_title,
-                f"{txf_price:,.0f}",
-                f"{txf_diff_v:+.0f} ({txf_diff_p:+.2f}%)",
-            )
-            r3_c2.metric(
-                "期現貨價差",
-                f"{spread:+.0f} 點",
-                f"{spread_label} ({spread_pct:+.2f}%)",
-            )
-            r3_c3.metric("5MA (週線)", f"{txf_idx['MA5']:,.0f}")
-            r3_c4.metric("10MA (雙週線)", f"{txf_idx['MA10']:,.0f}")
-            r3_c5.metric("20MA (月線)", f"{txf_idx['MA20']:,.0f}")
-            r3_c6.metric("60MA (季線)", f"{txf_idx['MA60']:,.0f}")
-        else:
-            r3_c1.metric("臺指期近月", "暫無報價", "連線逾時")
-            r3_c2.metric("期現貨價差", "-", "待報價同步")
-            r3_c3.metric("5MA (週線)", "-")
-            r3_c4.metric("10MA (雙週線)", "-")
-            r3_c5.metric("20MA (月線)", "-")
-            r3_c6.metric("60MA (季線)", "-")
+                _render_market_grid_row(
+                    primary_card=(
+                        txf_title,
+                        f"{txf_price:,.0f}",
+                        f"{txf_diff_v:+.0f} ({txf_diff_p:+.2f}%)",
+                    ),
+                    status_card=(
+                        "期現貨價差",
+                        f"{spread:+.0f} 點",
+                        f"{spread_label} ({spread_pct:+.2f}%)",
+                    ),
+                    ma_cards=(
+                        f"{txf_idx['MA5']:,.0f}",
+                        f"{txf_idx['MA10']:,.0f}",
+                        f"{txf_idx['MA20']:,.0f}",
+                        f"{txf_idx['MA60']:,.0f}",
+                    ),
+                    is_sub_row=True,
+                )
+            else:
+                _render_market_grid_row(
+                    primary_card=("臺指期近月", "暫無報價", "連線逾時"),
+                    status_card=("期現貨價差", "-", "待報價同步"),
+                    ma_cards=("-", "-", "-", "-"),
+                    is_sub_row=True,
+                )
+
+    # 呼叫大盤三列渲染函式
+    _render_market_dashboard_three_rows()
 
     if is_pre_open:
         st.info(
