@@ -25,7 +25,7 @@ urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 ### 1. 網頁基本設定與策略常數（國泰證券 2.8 折精準費率）
 ### ==========================================================
 st.set_page_config(
-    page_title="台股量化波段交易終端 v7.4 Pro",
+    page_title="台股量化波段交易終端 v7.3 Pro",
     page_icon="📈",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -261,7 +261,7 @@ OTC_UNIVERSE_CODES = {
 }
 ALL_SECTORS = sorted(list({v[1] for v in STOCK_UNIVERSE.values()}))
 DATA_FILE = "portfolio_data.json"
-HIST_CACHE_PREFIX = ".hist_base_cache_v74_"
+HIST_CACHE_PREFIX = ".hist_base_cache_v72_"
 
 
 def _get_universe_hash() -> str:
@@ -766,144 +766,6 @@ def _fetch_one_twse_taiex_month(m_tag: str) -> list:
     except Exception:
         pass
     return rows
-
-
-def _fetch_one_tpex_index_month(m_tag: str) -> list:
-    """抓取櫃買中心官網單月櫃買指數（TPEx Index）每日開高低收歷史"""
-    rows = []
-    headers = {
-        "User-Agent": "Mozilla/5.0",
-        "Referer": "https://www.tpex.org.tw/",
-    }
-    date_slash = f"{m_tag[:4]}/{m_tag[4:6]}/01"
-    url = (
-        "https://www.tpex.org.tw/www/zh-tw/afterTrading/"
-        f"tradingIndex?date={date_slash}&response=json"
-    )
-    try:
-        resp = get_twse_session().get(url, headers=headers, timeout=6)
-        if resp.status_code != 200:
-            return rows
-        payload = resp.json()
-        for tbl in payload.get("tables", []):
-            fields = [str(x).strip() for x in tbl.get("fields", [])]
-            idx_d = next((i for i, f in enumerate(fields) if "日期" in f), 0)
-            idx_cl = next((i for i, f in enumerate(fields) if "收盤" in f or "指數" in f), -1)
-            idx_o = next((i for i, f in enumerate(fields) if "開盤" in f), -1)
-            idx_h = next((i for i, f in enumerate(fields) if "最高" in f), -1)
-            idx_l = next((i for i, f in enumerate(fields) if "最低" in f), -1)
-            if idx_cl < 0:
-                continue
-            for item in tbl.get("data", []):
-                if len(item) <= idx_cl:
-                    continue
-                dt = _parse_roc_date(item[idx_d])
-                c = _parse_num(item[idx_cl])
-                if not dt or not c:
-                    continue
-                o = (_parse_num(item[idx_o]) if idx_o >= 0 and len(item) > idx_o else None) or c
-                h = (_parse_num(item[idx_h]) if idx_h >= 0 and len(item) > idx_h else None) or max(o, c)
-                l = (_parse_num(item[idx_l]) if idx_l >= 0 and len(item) > idx_l else None) or min(o, c)
-                rows.append(
-                    {
-                        "Date": dt,
-                        "Open": o,
-                        "High": max(h, o, c),
-                        "Low": min(l, o, c),
-                        "Close": c,
-                        "Volume": 0.0,
-                    }
-                )
-    except Exception:
-        pass
-    return rows
-
-
-def _fetch_taifex_txf_history(start_dt_str: str, end_dt_str: str) -> pd.DataFrame:
-    """抓取期交所官網臺指期近月（TX 一般交易時段主力合約）每日歷史 OHLC"""
-    headers = {
-        "User-Agent": "Mozilla/5.0",
-        "Referer": "https://www.taifex.com.tw/cht/3/futDailyMarketReport",
-    }
-    url = "https://www.taifex.com.tw/cht/3/futDataDown"
-    payload = {
-        "down_type": "1",
-        "commodity_id": "TX",
-        "commodity_id2": "",
-        "queryStartDate": start_dt_str.replace("-", "/"),
-        "queryEndDate": end_dt_str.replace("-", "/"),
-    }
-    try:
-        resp = get_twse_session().post(url, data=payload, headers=headers, timeout=8)
-        if resp.status_code != 200 or not resp.content:
-            return pd.DataFrame()
-        text = None
-        for enc in ("cp950", "big5", "utf-8-sig", "utf-8"):
-            try:
-                text = resp.content.decode(enc)
-                break
-            except Exception:
-                continue
-        if not text:
-            return pd.DataFrame()
-
-        import csv
-        import io
-
-        reader = csv.reader(io.StringIO(text))
-        header = next(reader, None)
-        if not header:
-            return pd.DataFrame()
-        header = [h.strip() for h in header]
-        idx_dt = next((i for i, h in enumerate(header) if "交易日期" in h), 0)
-        idx_cid = next((i for i, h in enumerate(header) if "契約" in h), 1)
-        idx_exp = next((i for i, h in enumerate(header) if "到期月份" in h), 2)
-        idx_o = next((i for i, h in enumerate(header) if "開盤價" in h), 3)
-        idx_h = next((i for i, h in enumerate(header) if "最高價" in h), 4)
-        idx_l = next((i for i, h in enumerate(header) if "最低價" in h), 5)
-        idx_c = next((i for i, h in enumerate(header) if "收盤價" in h), 6)
-        idx_v = next((i for i, h in enumerate(header) if "成交量" in h), 9)
-        idx_sess = next((i for i, h in enumerate(header) if "交易時段" in h), -1)
-
-        day_best = {}
-        for row in reader:
-            if len(row) <= idx_c:
-                continue
-            cid = row[idx_cid].strip()
-            if cid != "TX":
-                continue
-            exp_s = row[idx_exp].strip()
-            if "/" in exp_s:
-                continue
-            if idx_sess >= 0 and len(row) > idx_sess:
-                sess_s = row[idx_sess].strip()
-                if sess_s and "一般" not in sess_s:
-                    continue
-            dt = _parse_roc_date(row[idx_dt])
-            c = _parse_num(row[idx_c])
-            if not dt or not c:
-                continue
-            o = _parse_num(row[idx_o]) or c
-            h = _parse_num(row[idx_h]) or max(o, c)
-            l = _parse_num(row[idx_l]) or min(o, c)
-            vol = (_parse_num(row[idx_v]) if len(row) > idx_v else None) or 0.0
-
-            prev_rec = day_best.get(dt)
-            if prev_rec is None or vol > prev_rec["Volume"]:
-                day_best[dt] = {
-                    "Date": dt,
-                    "Open": o,
-                    "High": max(h, o, c),
-                    "Low": min(l, o, c),
-                    "Close": c,
-                    "Volume": vol,
-                }
-        if not day_best:
-            return pd.DataFrame()
-        df_txf = pd.DataFrame(list(day_best.values())).set_index("Date")
-        return df_txf[~df_txf.index.duplicated(keep="last")].sort_index()
-    except Exception:
-        return pd.DataFrame()
 
 
 def _fetch_one_twse_stock_month(stock_no: str, m_tag: str) -> list:
@@ -1503,114 +1365,6 @@ def _fetch_twse_taiex_eod_official() -> dict:
     return {}
 
 
-@st.cache_data(ttl=300, show_spinner=False)
-def _fetch_tpex_index_eod_official() -> dict:
-    """櫃買中心官方每日櫃買指數（TPEx Index）收盤與漲跌點數備援"""
-    headers = {
-        "User-Agent": "Mozilla/5.0",
-        "Referer": "https://www.tpex.org.tw/",
-    }
-    sess = get_twse_session()
-    tw_now = datetime.datetime.now(TW_TZ)
-
-    # 端點 1：櫃買中心交易指數月報表（含開高低收與漲跌）
-    try:
-        date_slash = f"{tw_now.year:04d}/{tw_now.month:02d}/01"
-        r1 = sess.get(
-            f"https://www.tpex.org.tw/www/zh-tw/afterTrading/tradingIndex?date={date_slash}&response=json",
-            headers=headers,
-            timeout=6,
-        )
-        if r1.status_code == 200:
-            p1 = r1.json()
-            for tbl in p1.get("tables", []):
-                fields = [str(x).strip() for x in tbl.get("fields", [])]
-                idx_d = next((i for i, f in enumerate(fields) if "日期" in f), 0)
-                idx_cl = next((i for i, f in enumerate(fields) if "收盤" in f or "指數" in f), -1)
-                idx_chg = next((i for i, f in enumerate(fields) if "漲跌" in f), -1)
-                idx_o = next((i for i, f in enumerate(fields) if "開盤" in f), -1)
-                idx_h = next((i for i, f in enumerate(fields) if "最高" in f), -1)
-                idx_l = next((i for i, f in enumerate(fields) if "最低" in f), -1)
-                rows = tbl.get("data", []) if idx_cl >= 0 else []
-                valid_rows = []
-                for row in rows:
-                    if len(row) <= idx_cl:
-                        continue
-                    dt = _parse_roc_date(row[idx_d])
-                    c_px = _parse_num(row[idx_cl])
-                    if dt and c_px:
-                        valid_rows.append((dt, row, c_px))
-                if valid_rows:
-                    dt_last, row_last, c_px = valid_rows[-1]
-                    chg_v = (
-                        _parse_signed_change(row_last[idx_chg])
-                        if idx_chg >= 0 and len(row_last) > idx_chg
-                        else None
-                    )
-                    if chg_v is not None:
-                        prev_y = round(c_px - chg_v, 4)
-                        has_ref = True
-                    elif len(valid_rows) >= 2:
-                        prev_y = valid_rows[-2][2]
-                        has_ref = True
-                    else:
-                        prev_y = c_px
-                        has_ref = False
-                    o_px = (_parse_num(row_last[idx_o]) if idx_o >= 0 and len(row_last) > idx_o else None) or c_px
-                    h_px = (_parse_num(row_last[idx_h]) if idx_h >= 0 and len(row_last) > idx_h else None) or max(o_px, c_px)
-                    l_px = (_parse_num(row_last[idx_l]) if idx_l >= 0 and len(row_last) > idx_l else None) or min(o_px, c_px)
-                    return {
-                        "name": "櫃買指數",
-                        "date": dt_last.strftime("%Y-%m-%d"),
-                        "time": "13:30:00",
-                        "Open": o_px,
-                        "High": max(h_px, c_px, o_px),
-                        "Low": min(l_px, c_px, o_px),
-                        "Close": c_px,
-                        "Prev_Close": prev_y,
-                        "has_ref": has_ref,
-                        "Volume": 0.0,
-                    }
-    except Exception:
-        pass
-
-    # 端點 2：櫃買中心 OpenAPI 櫃買指數每日收盤
-    try:
-        r2 = sess.get(
-            "https://www.tpex.org.tw/openapi/v1/tpex_index",
-            headers=headers,
-            timeout=6,
-        )
-        if r2.status_code == 200:
-            arr = r2.json()
-            if isinstance(arr, list) and arr:
-                last_it = arr[-1]
-                dt = _parse_roc_date(last_it.get("Date", ""))
-                c_px = _parse_num(last_it.get("Close") or last_it.get("Index"))
-                chg_v = _parse_signed_change(last_it.get("Change"))
-                if dt and c_px:
-                    o_px = _parse_num(last_it.get("Open")) or c_px
-                    h_px = _parse_num(last_it.get("High")) or max(o_px, c_px)
-                    l_px = _parse_num(last_it.get("Low")) or min(o_px, c_px)
-                    prev_y = round(c_px - chg_v, 4) if chg_v is not None else c_px
-                    return {
-                        "name": "櫃買指數",
-                        "date": dt.strftime("%Y-%m-%d"),
-                        "time": "13:30:00",
-                        "Open": o_px,
-                        "High": max(h_px, c_px, o_px),
-                        "Low": min(l_px, c_px, o_px),
-                        "Close": c_px,
-                        "Prev_Close": prev_y,
-                        "has_ref": (chg_v is not None),
-                        "Volume": 0.0,
-                    }
-    except Exception:
-        pass
-
-    return {}
-
-
 @st.cache_data(ttl=1800, show_spinner=False)
 def _fetch_all_official_eod_raw() -> dict:
     """無參數快取全市場證交所＋櫃買中心收盤快照（異動庫存時零網路重抓）"""
@@ -1642,7 +1396,7 @@ def fetch_official_eod_snapshot(target_codes_tuple: tuple) -> dict:
 
 @st.cache_data(ttl=14400, show_spinner=False)
 def fetch_historical_base_data():
-    """分批防限流下載 200 檔＋加權／櫃買／臺指期近月歷史 K 線 ＋ 上櫃官方收盤補齊 ＋ 磁碟快照快取"""
+    """分批防限流下載 200 檔歷史 K 線 ＋ 上櫃官方收盤 T-1 補齊 ＋ 磁碟快照快取"""
     tw_now = datetime.datetime.now(TW_TZ)
     cache_path = f"{HIST_CACHE_PREFIX}{tw_now.strftime('%Y%m%d')}_{_get_universe_hash()}.pkl"
 
@@ -1653,14 +1407,14 @@ def fetch_historical_base_data():
                 cached_pkg = pickle.load(f)
             if (
                 isinstance(cached_pkg, tuple)
-                and len(cached_pkg) == 8
+                and len(cached_pkg) == 6
                 and not cached_pkg[0].empty
-                and len(cached_pkg[4]) >= int(TOTAL_UNIVERSE * 0.9)
+                and len(cached_pkg[2]) >= int(TOTAL_UNIVERSE * 0.9)
             ):
                 c_latest_td = cached_pkg[0].index[-1]
                 c_lag_cnt = sum(
                     1
-                    for df_c in cached_pkg[4].values()
+                    for df_c in cached_pkg[2].values()
                     if not df_c.empty and df_c.index[-1] < c_latest_td
                 )
                 if c_lag_cnt <= 5:
@@ -1694,15 +1448,11 @@ def fetch_historical_base_data():
             if len(cdf) >= 64:
                 stock_hist_dict[t] = cdf
 
-    # 2. 背景啟動大盤、櫃買指數、臺指期近月與 0050 官方日線，主執行緒同步執行分批低併發下載
-    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
+    # 2. 背景啟動大盤與 0050 官方月線，主執行緒同步執行分批低併發下載
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
         fut_taiex_list = [
             ex.submit(_fetch_one_twse_taiex_month, m) for m in month_tags
         ]
-        fut_otc_list = [
-            ex.submit(_fetch_one_tpex_index_month, m) for m in month_tags
-        ]
-        fut_txf_hist = ex.submit(_fetch_taifex_txf_history, start_dt, end_dt)
         fut_etf_list = [
             ex.submit(_fetch_one_twse_stock_month, "0050", m) for m in month_tags
         ]
@@ -1727,8 +1477,6 @@ def fetch_historical_base_data():
                 time.sleep(0.6)
 
         taiex_rows = [r for f_t in fut_taiex_list for r in f_t.result()]
-        otc_rows = [r for f_o in fut_otc_list for r in f_o.result()]
-        txf_taifex = fut_txf_hist.result()
         etf_rows = [r for f_e in fut_etf_list for r in f_e.result()]
 
     if taiex_rows:
@@ -1736,12 +1484,6 @@ def fetch_historical_base_data():
         taiex_twse = df_t[~df_t.index.duplicated(keep="last")].sort_index()
     else:
         taiex_twse = pd.DataFrame()
-
-    if otc_rows:
-        df_o = pd.DataFrame(otc_rows).set_index("Date")
-        otc_tpex = df_o[~df_o.index.duplicated(keep="last")].sort_index()
-    else:
-        otc_tpex = pd.DataFrame()
 
     if etf_rows:
         df_e = pd.DataFrame(etf_rows).set_index("Date")
@@ -1796,78 +1538,6 @@ def fetch_historical_base_data():
                         taiex_base = clean_df(f_df.set_index("Date"))
             except Exception:
                 pass
-
-    # 櫃買指數（TPEx Index）歷史日線基期
-    if len(otc_tpex) >= 60:
-        otc_base = otc_tpex
-    else:
-        otc_raw = yf.download(
-            "^TWOII",
-            start=start_dt,
-            end=end_dt,
-            auto_adjust=True,
-            progress=False,
-        )
-        otc_base = clean_df(otc_raw)
-        if len(otc_base) < 60:
-            try:
-                otc_tk = yf.Ticker("^TWOII").history(
-                    start=start_dt, end=end_dt, auto_adjust=True
-                )
-                otc_base = clean_df(otc_tk)
-            except Exception:
-                pass
-        if len(otc_base) < 60 and get_fugle_api_key():
-            try:
-                f_url_o = (
-                    "https://api.fugle.tw/marketdata/v1.0/stock/historical/candles/IX0043"
-                    f"?from={start_dt}&to={end_dt}&fields=open,high,low,close,volume"
-                )
-                f_resp_o = get_fugle_session().get(
-                    f_url_o,
-                    headers={"X-API-KEY": get_fugle_api_key()},
-                    timeout=8.0,
-                )
-                if f_resp_o.status_code == 200:
-                    candles_o = f_resp_o.json().get("data", [])
-                    if candles_o:
-                        f_df_o = pd.DataFrame(candles_o).rename(
-                            columns={
-                                "date": "Date",
-                                "open": "Open",
-                                "high": "High",
-                                "low": "Low",
-                                "close": "Close",
-                                "volume": "Volume",
-                            }
-                        )
-                        f_df_o["Date"] = pd.to_datetime(f_df_o["Date"])
-                        otc_base = clean_df(f_df_o.set_index("Date"))
-            except Exception:
-                pass
-
-    # 臺指期近月（TXF Front Month）歷史日線基期
-    if len(txf_taifex) >= 60:
-        txf_base = txf_taifex
-    else:
-        txf_raw = yf.download(
-            "WTX=F",
-            start=start_dt,
-            end=end_dt,
-            auto_adjust=True,
-            progress=False,
-        )
-        txf_base = clean_df(txf_raw)
-        if len(txf_base) < 60:
-            try:
-                txf_tk = yf.Ticker("WTX=F").history(
-                    start=start_dt, end=end_dt, auto_adjust=True
-                )
-                txf_base = clean_df(txf_tk)
-            except Exception:
-                pass
-        if len(txf_base) < 60 and not taiex_base.empty:
-            txf_base = taiex_base.copy()
 
     if len(etf_twse) >= 60:
         etf_base = etf_twse
@@ -1956,8 +1626,6 @@ def fetch_historical_base_data():
     hist_sync_time = tw_now.strftime("%H:%M:%S")
     result_pkg = (
         taiex_base,
-        otc_base,
-        txf_base,
         etf_base,
         stock_hist_dict,
         universe_vectors,
@@ -1981,18 +1649,16 @@ def fetch_historical_base_data():
 
 
 def fetch_taifex_txf_front_month() -> dict:
-    """抓取期交所台指期近月即時／收盤報價（含完整 OHLC 與交易日對齊）"""
+    """抓取期交所台指期近月即時報價（非交易空窗自動略過減少等待）"""
     tw_now = datetime.datetime.now(TW_TZ)
     wd = tw_now.weekday()
     hhmm = tw_now.hour * 100 + tw_now.minute
-
     if (wd == 5 and hhmm > 505) or wd == 6 or (wd == 0 and hhmm < 840):
-        session_order = [("0", "收盤"), ("1", "夜盤")]
-    elif 505 < hhmm < 840:
-        session_order = [("1", "夜盤收盤"), ("0", "日盤")]
-    elif 1346 <= hhmm < 1455:
-        session_order = [("0", "日盤收盤"), ("1", "夜盤")]
-    elif hhmm >= 1455 or hhmm <= 505:
+        return {}
+    if (505 < hhmm < 840) or (1346 < hhmm < 1455):
+        return {}
+
+    if hhmm >= 1455 or hhmm <= 505:
         session_order = [("1", "夜盤"), ("0", "日盤")]
     else:
         session_order = [("0", "日盤"), ("1", "夜盤")]
@@ -2044,44 +1710,16 @@ def fetch_taifex_txf_front_month() -> dict:
                 last_px = _p_txf_num(q.get("CLastPrice"))
                 ref_px = _p_txf_num(q.get("CRefPrice"))
                 diff_px = _p_txf_num(q.get("CDiff"))
-                open_px = _p_txf_num(q.get("COpenPrice"))
-                high_px = _p_txf_num(q.get("CHighPrice"))
-                low_px = _p_txf_num(q.get("CLowPrice"))
-                vol_v = _p_txf_num(q.get("CTotalVolume")) or 0.0
-
                 if last_px is None and ref_px is not None:
                     last_px = ref_px
                 if diff_px is None and last_px is not None and ref_px is not None:
                     diff_px = last_px - ref_px
                 if last_px is not None and last_px > 0:
-                    prev_y = (
-                        ref_px
-                        if (ref_px is not None and ref_px > 0)
-                        else (round(last_px - diff_px, 2) if diff_px is not None else last_px)
-                    )
-                    # 推算期交所對應交易日：夜盤(15:00後)歸屬下一營業日
-                    if m_type == "1" and hhmm >= 1455:
-                        bar_dt = (pd.Timestamp(tw_now.date()) + pd.tseries.offsets.BDay(1)).strftime("%Y-%m-%d")
-                    elif wd >= 5:
-                        bar_dt = (pd.Timestamp(tw_now.date()) - pd.tseries.offsets.BDay(1)).strftime("%Y-%m-%d")
-                    else:
-                        bar_dt = tw_now.strftime("%Y-%m-%d")
-                    o_v = open_px or last_px
-                    h_v = high_px or max(o_v, last_px)
-                    l_v = low_px or min(o_v, last_px)
                     return {
-                        "name": disp_name or "臺指期近月",
+                        "name": disp_name or "台指期近月",
                         "session": session_label,
-                        "date": bar_dt,
                         "price": last_px,
                         "diff": diff_px or 0.0,
-                        "Open": o_v,
-                        "High": max(h_v, last_px, o_v),
-                        "Low": min(l_v, last_px, o_v),
-                        "Close": last_px,
-                        "Prev_Close": prev_y,
-                        "has_ref": (prev_y > 0 and prev_y != last_px) or (ref_px is not None and ref_px > 0),
-                        "Volume": vol_v,
                     }
         except Exception:
             continue
@@ -2089,16 +1727,10 @@ def fetch_taifex_txf_front_month() -> dict:
 
 
 def _fetch_fugle_single_index(
-    api_key: str,
-    sess: requests.Session,
-    fallback_dt: str,
-    fallback_tm: str,
-    symbol: str = "IX0001",
-    k_code: str = "^TWII",
-    default_name: str = "發行量加權股價指數",
+    api_key: str, sess: requests.Session, fallback_dt: str, fallback_tm: str
 ) -> dict:
-    """當主快照未包含指數代碼時，改用單點輕量端點補抓加權(IX0001)或櫃買(IX0043)"""
-    url = f"https://api.fugle.tw/marketdata/v1.0/stock/intraday/quote/{symbol}"
+    """當 TSE 主快照未包含 IX0001 時，改用單點輕量端點補抓加權指數"""
+    url = "https://api.fugle.tw/marketdata/v1.0/stock/intraday/quote/IX0001"
     headers = {"X-API-KEY": api_key, "Accept": "application/json"}
     try:
         resp = sess.get(url, headers=headers, timeout=5.0)
@@ -2125,8 +1757,8 @@ def _fetch_fugle_single_index(
         )
         dt_fmt = str(item.get("date") or fallback_dt).strip()
         return {
-            k_code: {
-                "name": str(item.get("name") or default_name).strip(),
+            "^TWII": {
+                "name": str(item.get("name") or "發行量加權股價指數").strip(),
                 "date": dt_fmt,
                 "time": fallback_tm,
                 "Open": open_px,
@@ -2192,8 +1824,6 @@ def fetch_fugle_realtime_quotes(api_key: str, target_codes: set) -> dict:
                     sym = str(item.get("symbol", "")).strip()
                     if sym == "IX0001":
                         k_code = "^TWII"
-                    elif sym == "IX0043":
-                        k_code = "^TWOII"
                     elif sym in target_codes:
                         k_code = sym
                     else:
@@ -2228,7 +1858,7 @@ def fetch_fugle_realtime_quotes(api_key: str, target_codes: set) -> dict:
                         has_ref = False
 
                     vol_raw = float(item.get("tradeVolume") or 0.0)
-                    vol_val = vol_raw if sym in ("IX0001", "IX0043") else vol_raw * 1000.0
+                    vol_val = vol_raw if sym == "IX0001" else vol_raw * 1000.0
 
                     tick_tm = fallback_tm
                     lu = item.get("lastUpdated")
@@ -2262,17 +1892,7 @@ def fetch_fugle_realtime_quotes(api_key: str, target_codes: set) -> dict:
             live_map.update(partial)
 
     if "^TWII" not in live_map:
-        live_map.update(
-            _fetch_fugle_single_index(
-                api_key, sess, fallback_dt, fallback_tm, "IX0001", "^TWII", "發行量加權股價指數"
-            )
-        )
-    if "^TWOII" not in live_map:
-        live_map.update(
-            _fetch_fugle_single_index(
-                api_key, sess, fallback_dt, fallback_tm, "IX0043", "^TWOII", "櫃買指數"
-            )
-        )
+        live_map.update(_fetch_fugle_single_index(api_key, sess, fallback_dt, fallback_tm))
 
     FUGLE_LAST_STATUS["code"] = last_err_code
     FUGLE_LAST_STATUS["msg"] = "OK" if last_err_code == 200 else f"HTTP {last_err_code}"
@@ -2287,9 +1907,9 @@ def fetch_twse_realtime_quotes_parallel(
 ) -> dict:
     """證交所／櫃買中心 MIS 單波全並行即時盤價（上櫃頻道統一為 otc_代號.tw）"""
     if index_only:
-        batches = ["tse_t00.tw|otc_t00.tw"]
+        batches = ["tse_t00.tw"]
     else:
-        channels = ["tse_t00.tw", "otc_t00.tw", "tse_0050.tw"]
+        channels = ["tse_t00.tw", "tse_0050.tw"]
         known_codes = {"0050"}
         for t in STOCK_UNIVERSE:
             c = strip_suffix(t)
@@ -2376,11 +1996,7 @@ def fetch_twse_realtime_quotes_parallel(
                     vol_lots = 0.0
 
                 dt_fmt = f"{d_str[:4]}-{d_str[4:6]}-{d_str[6:8]}"
-                ex_str = str(msg.get("ex", "")).strip().lower()
-                if code == "t00":
-                    k_code = "^TWOII" if ex_str == "otc" else "^TWII"
-                else:
-                    k_code = code
+                k_code = "^TWII" if code == "t00" else code
                 res[k_code] = {
                     "name": stock_name,
                     "date": dt_fmt,
@@ -2504,17 +2120,7 @@ def fetch_realtime_quotes_cached(
                 ):
                     live_map["^TWII"] = taiex_eod
 
-            tpex_eod = _fetch_tpex_index_eod_official()
-            if tpex_eod:
-                existing_twoii = live_map.get("^TWOII")
-                if (
-                    not existing_twoii
-                    or not existing_twoii.get("has_ref")
-                    or tpex_eod["date"] > existing_twoii.get("date", "")
-                ):
-                    live_map["^TWOII"] = tpex_eod
-
-        if is_off_hours and (final_missing or "^TWII" not in live_map or "^TWOII" not in live_map):
+        if is_off_hours and (final_missing or "^TWII" not in live_map):
             mis_backup = fetch_twse_realtime_quotes_parallel(
                 extra_codes_tuple,
                 index_only=(len(final_missing) == 0),
@@ -2925,7 +2531,6 @@ if st.sidebar.button(
     fetch_historical_base_data.clear()
     fetch_realtime_quotes_cached.clear()
     _fetch_twse_taiex_eod_official.clear()
-    _fetch_tpex_index_eod_official.clear()
     _fetch_all_official_eod_raw.clear()
     _fetch_all_official_eod_safe.clear()
     st.rerun()
@@ -2952,8 +2557,6 @@ sidebar_sector_lock_box = st.sidebar.empty()
 with st.spinner(f"正在載入 {TOTAL_UNIVERSE} 檔歷史均線基期與向量快照..."):
     (
         taiex_hist,
-        otc_hist,
-        txf_hist,
         etf_hist,
         stock_hist_dict,
         universe_vectors,
@@ -3057,22 +2660,6 @@ def render_live_monitoring_fragment(
             taiex_base, live_map["^TWII"], prev_trade_date, is_index=True
         )
     taiex = add_indicators(taiex_base)
-
-    # 櫃買指數（TPEx Index）合併即時報價並計算 5/10/20/60MA
-    otc_base_df = otc_hist.copy() if not otc_hist.empty else pd.DataFrame()
-    if "^TWOII" in live_map and not otc_base_df.empty:
-        otc_base_df, _, _ = merge_live_bar(
-            otc_base_df, live_map["^TWOII"], prev_trade_date, is_index=True
-        )
-    otc_df = add_indicators(otc_base_df)
-
-    # 臺指期近月（TXF Front Month）合併即時盤價並計算 5/10/20/60MA
-    txf_base_df = txf_hist.copy() if not txf_hist.empty else taiex_base.copy()
-    if txf_info and not txf_base_df.empty:
-        txf_base_df, _, _ = merge_live_bar(
-            txf_base_df, txf_info, prev_trade_date, is_index=True
-        )
-    txf_df = add_indicators(txf_base_df)
 
     etf_base = etf_hist.copy()
     ex_div_notes = []
@@ -3220,16 +2807,7 @@ def render_live_monitoring_fragment(
         live_map=live_map,
         prev_trade_date=prev_trade_date,
     )
-    if not otc_df.empty and len(otc_df) >= 20:
-        _or = otc_df.iloc[-1]
-        otc_bull = bool(
-            (_or["Close"] > _or["MA5"])
-            and (_or["Close"] > _or["MA10"])
-            and (_or["Close"] > _or["MA20"])
-            and (_or["MA5"] > _or["MA10"])
-        )
-    else:
-        otc_bull = bool(otc_bench["bull"])
+    otc_bull = bool(otc_bench["bull"])
     tw_only_defense = bool(bull_switch and (not otc_bull))
     risk_mult = 0.75 if tw_only_defense else 1.0
 
@@ -3334,7 +2912,7 @@ def render_live_monitoring_fragment(
         st.markdown(
             f"""
             <div class="terminal-banner">
-                <div class="terminal-title">📈 台股順勢波段量化終端 <span style="font-size:0.95rem; color:#38bdf8;">v7.4 Pro（含C組櫃買輔助濾網）</span></div>
+                <div class="terminal-title">📈 台股順勢波段量化終端 <span style="font-size:0.95rem; color:#38bdf8;">v7.3 Pro（含C組櫃買輔助濾網）</span></div>
                 <div class="terminal-sub">
                     <span class="badge-pill {pill_cls}">{pill_txt}</span>
                     基準交易日：<b>{latest_dt}</b> ｜ 載入：<b>{len(stock_hist_dict)}/{TOTAL_UNIVERSE} 檔</b> ｜ 即時更新：<b>{fetch_time}</b>（基期 {hist_sync_time}）{auto_badge}{missing_txt}{ex_div_txt}
@@ -3353,7 +2931,6 @@ def render_live_monitoring_fragment(
         ):
             fetch_realtime_quotes_cached.clear()
             _fetch_twse_taiex_eod_official.clear()
-            _fetch_tpex_index_eod_official.clear()
             _fetch_all_official_eod_raw.clear()
             _fetch_all_official_eod_safe.clear()
             st.rerun()
@@ -3381,89 +2958,27 @@ def render_live_monitoring_fragment(
         else 0.0
     )
 
-    # ==========================================
-    # 1. 第一排：加權指數 (TAIEX) — 永遠保持顯示
-    # ==========================================
-    c1, c2, c3, c4, c5, c6 = st.columns(6)
-    with c1:
-        st.metric(
-            label="加權指數 (TAIEX)",
-            value=f"{taiex_close:,.2f}",
-            delta=f"{taiex_chg:+.2f} ({taiex_pct:+.2f}%)",
-            border=True,
-        )
-    with c2:
-        st.metric(
-            label="大盤多空位階",
-            value=taiex_regime_text,  # 例："🔴 偏空紅燈"
-            delta=f"距月線 {taiex_ma20_bias:+.2f}%",
-            border=True,
-        )
-    with c3:
-        st.metric("5MA (週線)", f"{taiex_ma5:,.2f}", border=True)
-    with c4:
-        st.metric("10MA (雙週線)", f"{taiex_ma10:,.2f}", border=True)
-    with c5:
-        st.metric("20MA (月線)", f"{taiex_ma20:,.2f}", border=True)
-    with c6:
-        st.metric("60MA (季線)", f"{taiex_ma60:,.2f}", border=True)
-
-    # ==========================================
-    # 2. 第二、三排：櫃買與期貨 — 預設收合 (expanded=False)
-    # ==========================================
-    expander_title = (
-        f"展開櫃買與期貨明細（櫃買 {tpex_close:,.2f} ｜ 臺指夜盤 {txf_close:,.0f}）"
+    col1, col2, col3, col4, col5, col6 = st.columns(6)
+    col1.metric(
+        "加權指數 (TAIEX)",
+        f"{idx['Close']:,.2f}",
+        f"{idx_chg:+.2f} ({idx_chg_pct:+.2f}%)",
     )
-    with st.expander(expander_title, expanded=False):
-        # 第二排：櫃買指數 (TPEx)
-        t1, t2, t3, t4, t5, t6 = st.columns(6)
-        with t1:
-            st.metric(
-                label="櫃買指數 (TPEx)",
-                value=f"{tpex_close:,.2f}",
-                delta=f"{tpex_chg:+.2f} ({tpex_pct:+.2f}%)",
-                border=True,
-            )
-        with t2:
-            st.metric(
-                label="櫃買濾網燈號",
-                value=tpex_regime_text,  # 例："🔴 轉弱 (0.75R)"
-                delta=f"距月線 {tpex_ma20_bias:+.2f}%",
-                border=True,
-            )
-        with t3:
-            st.metric("5MA (週線)", f"{tpex_ma5:,.2f}", border=True)
-        with t4:
-            st.metric("10MA (雙週線)", f"{tpex_ma10:,.2f}", border=True)
-        with t5:
-            st.metric("20MA (月線)", f"{tpex_ma20:,.2f}", border=True)
-        with t6:
-            st.metric("60MA (季線)", f"{tpex_ma60:,.2f}", border=True)
-    
-        # 第三排：臺指期 (夜盤)
-        f1, f2, f3, f4, f5, f6 = st.columns(6)
-        with f1:
-            st.metric(
-                label=f"臺指期{txf_contract} (夜盤)",
-                value=f"{txf_close:,.0f}",
-                delta=f"{txf_chg:+.0f} ({txf_pct:+.2f}%)",
-                border=True,
-            )
-        with f2:
-            st.metric(
-                label="期現貨價差",
-                value=f"{spread_pts:+.0f} 點",
-                delta=f"{'正價差' if spread_pts >= 0 else '逆價差'} ({spread_pct:+.2f}%)",
-                border=True,
-            )
-        with f3:
-            st.metric("5MA (週線)", f"{txf_ma5:,.0f}", border=True)
-        with f4:
-            st.metric("10MA (雙週線)", f"{txf_ma10:,.0f}", border=True)
-        with f5:
-            st.metric("20MA (月線)", f"{txf_ma20:,.0f}", border=True)
-        with f6:
-            st.metric("60MA (季線)", f"{txf_ma60:,.0f}", border=True)
+    if txf_info:
+        spread = txf_info["price"] - float(idx["Close"])
+        col2.metric(
+            f"{txf_info['name']} ({txf_info['session']})",
+            f"{txf_info['price']:,.0f}",
+            f"{txf_info['diff']:+.0f} (價差 {spread:+.0f})",
+        )
+    else:
+        col2.metric("台指期近月", "暫無報價", "非交易時段或連線逾時")
+
+    col3.metric("5MA (週線)", f"{idx['MA5']:,.2f}")
+    col4.metric("10MA (雙週線)", f"{idx['MA10']:,.2f}")
+    col5.metric("20MA (月線)", f"{idx['MA20']:,.2f}")
+    col6.metric("60MA (季線)", f"{idx['MA60']:,.2f}")
+
     if is_pre_open:
         st.info(
             "⏳ **目前為盤前模擬試撮時段（08:30～08:59）**："
@@ -3471,19 +2986,11 @@ def render_live_monitoring_fragment(
         )
 
     otc_light = "🟢 多頭" if otc_bull else "🔴 轉弱"
-    if not otc_df.empty:
-        _or_b = otc_df.iloc[-1]
-        otc_status_line = (
-            f"櫃買指數（TPEx）：<b>{otc_light}</b> ｜ 點位 <b>{_or_b['Close']:.2f}</b>"
-            f" ｜ 5MA {_or_b['MA5']:.2f} / 10MA {_or_b['MA10']:.2f} / 20MA {_or_b['MA20']:.2f} / 60MA {_or_b['MA60']:.2f}"
-            f"（41檔 .TWO 合成基準：{otc_bench['close']:.2f}）"
-        )
-    else:
-        otc_status_line = (
-            f"櫃買基準（{otc_bench['count']} 檔 .TWO 合成）：<b>{otc_light}</b> "
-            f"｜ 指數 <b>{otc_bench['close']:.2f}</b>（{otc_bench['chg_pct']:+.2f}%）"
-            f"｜ 5MA {otc_bench['ma5']:.2f} / 10MA {otc_bench['ma10']:.2f} / 20MA {otc_bench['ma20']:.2f}"
-        )
+    otc_status_line = (
+        f"櫃買基準（{otc_bench['count']} 檔 .TWO 合成）：<b>{otc_light}</b> "
+        f"｜ 指數 <b>{otc_bench['close']:.2f}</b>（{otc_bench['chg_pct']:+.2f}%）"
+        f"｜ 5MA {otc_bench['ma5']:.2f} / 10MA {otc_bench['ma10']:.2f} / 20MA {otc_bench['ma20']:.2f}"
+    )
 
     if bull_switch and otc_bull:
         regime_tag = "雙綠燈 1.0R 全池開放"
