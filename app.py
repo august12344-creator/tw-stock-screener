@@ -8,6 +8,7 @@ import math
 import os
 import pickle
 import re
+import shutil
 import time
 
 import numpy as np
@@ -260,8 +261,10 @@ OTC_UNIVERSE_CODES = {
     re.sub(r"\.TWO?$", "", k) for k in STOCK_UNIVERSE if k.endswith(".TWO")
 }
 ALL_SECTORS = sorted(list({v[1] for v in STOCK_UNIVERSE.values()}))
-DATA_FILE = "portfolio_data.json"
-HIST_CACHE_PREFIX = ".hist_base_cache_v74_"
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DATA_FILE = os.path.join(BASE_DIR, "portfolio_data.json")
+BACKUP_DIR = os.path.join(BASE_DIR, "backups")
+HIST_CACHE_PREFIX = os.path.join(BASE_DIR, ".hist_base_cache_v74_")
 
 
 def _get_universe_hash() -> str:
@@ -687,8 +690,8 @@ def _pick_valid_num(item: dict, keys: tuple, default=None):
         v = item.get(k)
         if v is not None and str(v).strip() not in ("", "None", "nan", "NaN"):
             try:
-                f_val = float(v)
-                if not math.isnan(f_val):
+                f_val = float(str(v).replace(",", "").strip())
+                if math.isfinite(f_val):
                     return f_val
             except Exception:
                 pass
@@ -761,35 +764,130 @@ def normalize_trade_record(item: dict) -> dict:
     }
 
 
+def _backup_data_file():
+    """每次覆寫前自動保留最近 20 份時間戳備份"""
+    if not os.path.exists(DATA_FILE):
+        return
+    try:
+        os.makedirs(BACKUP_DIR, exist_ok=True)
+        ts = datetime.datetime.now(TW_TZ).strftime("%Y%m%d_%H%M%S")
+        dst = os.path.join(BACKUP_DIR, f"portfolio_data_{ts}.json")
+        shutil.copy2(DATA_FILE, dst)
+        backups = sorted(
+            glob.glob(os.path.join(BACKUP_DIR, "portfolio_data_*.json"))
+        )
+        for old_f in backups[:-20]:
+            try:
+                os.remove(old_f)
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+
 def _read_json_file(path: str):
-    with open(path, "r", encoding="utf-8") as f:
+    # 使用 utf-8-sig 自動相容含 BOM 的 JSON 檔案
+    with open(path, "r", encoding="utf-8-sig") as f:
         data = json.load(f)
-    default_cash = int(data.get("base_cash", 306564))
+    if not isinstance(data, dict):
+        raise ValueError("JSON 頂層結構必須為物件 (dict)")
+    raw_cash = data.get("base_cash")
+    default_cash = int(float(raw_cash)) if raw_cash is not None else 306564
+    raw_holdings = data.get("holdings")
+    if raw_holdings is None:
+        raw_holdings = []
+    if not isinstance(raw_holdings, list):
+        raise ValueError("holdings 欄位格式異常（非陣列）")
     holdings = []
-    for item in data.get("holdings", []):
+    for item in raw_holdings:
+        if not isinstance(item, dict):
+            continue
         norm = normalize_holding_record(item)
         if norm["代號"] and norm["買進均價"] > 0 and norm["目前持有股數"] > 0:
             holdings.append(norm)
-    raw_hist = data.get("trade_history", [])
-    trade_history = (
-        [normalize_trade_record(tr) for tr in raw_hist if isinstance(tr, dict)]
-        if isinstance(raw_hist, list)
-        else []
-    )
+    raw_hist = data.get("trade_history")
+    if raw_hist is None:
+        raw_hist = []
+    if not isinstance(raw_hist, list):
+        raise ValueError("trade_history 欄位格式異常（非陣列）")
+    trade_history = [
+        normalize_trade_record(tr) for tr in raw_hist if isinstance(tr, dict)
+    ]
     return default_cash, holdings, trade_history
 
 
 def load_saved_state():
-    if os.path.exists(DATA_FILE):
-        try:
-            return _read_json_file(DATA_FILE)
-        except Exception:
-            pass
-    return 306564, [], []
+    """讀取失敗或偵測到跨目錄存檔時拒絕靜默吞錯，標記 _data_load_ok=False 鎖定寫入保護"""
+    cwd_data = os.path.abspath("portfolio_data.json")
+    abs_data = os.path.abspath(DATA_FILE)
+    if not os.path.exists(DATA_FILE):
+        if cwd_data != abs_data and os.path.exists(cwd_data):
+            st.session_state["_data_load_ok"] = False
+            st.session_state["_data_load_err"] = (
+                f"程式目錄 {abs_data} 找不到存檔，但執行目錄另有 {cwd_data}"
+            )
+            st.session_state["_data_path_notice"] = (
+                f"⚠️ 偵測到執行目錄另有存檔：`{cwd_data}`。請先確認並將正確的 "
+                f"`portfolio_data.json` 搬移到程式同目錄：`{abs_data}` 後再重新整理。"
+            )
+            return 306564, [], []
+        st.session_state["_data_load_ok"] = True
+        st.session_state["_data_load_err"] = ""
+        st.session_state["_data_path_notice"] = ""
+        return 306564, [], []
+    try:
+        res = _read_json_file(DATA_FILE)
+        st.session_state["_data_load_ok"] = True
+        st.session_state["_data_load_err"] = ""
+        st.session_state["_data_path_notice"] = (
+            f"ℹ️ 偵測到執行目錄另有第二份存檔 `{cwd_data}`，目前鎖定讀取程式同目錄的 `{abs_data}`。"
+            if (cwd_data != abs_data and os.path.exists(cwd_data))
+            else ""
+        )
+        return res
+    except Exception as exc:
+        st.session_state["_data_load_ok"] = False
+        st.session_state["_data_load_err"] = f"{type(exc).__name__}: {exc}"
+        st.session_state["_data_path_notice"] = ""
+        return 306564, [], []
 
 
-def persist_state(base_cash: int, holdings: list, trade_history: list):
+def persist_state(
+    base_cash: int,
+    holdings: list,
+    trade_history: list,
+    allow_clear: bool = False,
+):
+    # 讀檔曾失敗或跨目錄路徑異常時，禁止覆寫原檔
+    if not st.session_state.get("_data_load_ok", True):
+        _load_err = st.session_state.get("_data_load_err", "")
+        st.error(
+            f"⛔ 偵測到先前讀取 portfolio_data.json 失敗或路徑異常（{_load_err}），"
+            "已阻止自動存檔以避免清空歷史紀錄。"
+        )
+        return
+
     clean_history = [normalize_trade_record(tr) for tr in trade_history]
+
+    # 原檔仍有交易紀錄時，攔截未授權的空陣列覆寫
+    if not allow_clear and not clean_history and os.path.exists(DATA_FILE):
+        try:
+            with open(DATA_FILE, "r", encoding="utf-8-sig") as f:
+                old_data = json.load(f)
+            if (
+                isinstance(old_data, dict)
+                and isinstance(old_data.get("trade_history"), list)
+                and len(old_data["trade_history"]) > 0
+            ):
+                st.error(
+                    "⛔ 已攔截寫入空交易紀錄的動作（原檔仍有歷史紀錄），請先檢查程式碼或 backups/ 備份。"
+                )
+                return
+        except Exception:
+            st.error("⛔ 無法讀取原 portfolio_data.json 進行核對，已中止覆寫。")
+            return
+
+    _backup_data_file()
     payload = {
         "base_cash": int(base_cash),
         "holdings": [normalize_holding_record(h) for h in holdings],
@@ -801,9 +899,8 @@ def persist_state(base_cash: int, holdings: list, trade_history: list):
         with open(tmp_path, "w", encoding="utf-8") as f:
             json.dump(payload, f, ensure_ascii=False, indent=2)
         os.replace(tmp_path, DATA_FILE)
-    except Exception:
-        pass
-
+    except Exception as exc:
+        st.error(f"⛔ 寫入 portfolio_data.json 失敗：{type(exc).__name__}: {exc}")
 
 def _sync_base_cash_from_widget():
     val = int(st.session_state["base_cash_widget"])
@@ -1236,13 +1333,20 @@ def merge_live_bar(
                         }
                         df = df.sort_index()
             else:
-                diff = hist_prev_c - ref_prev
-                if diff > 0.05 and (diff / hist_prev_c) >= 0.005:
-                    ex_div_gap = round(diff, 2)
-                    for col in ("Open", "High", "Low", "Close"):
-                        df.loc[df.index < live_dt, col] = (
-                            df.loc[df.index < live_dt, col] - ex_div_gap
-                        ).clip(lower=0.01)
+                # 僅在歷史日線前一日與 prev_trade_date 連續一致時才進行除息跳空偵測，避免缺日把下跌誤扣成除息
+                is_contiguous_prev = (
+                    prev_trade_date is not None
+                    and pd.to_datetime(prior_rows.index[-1]).normalize()
+                    == pd.to_datetime(prev_trade_date).normalize()
+                )
+                if is_contiguous_prev:
+                    diff = hist_prev_c - ref_prev
+                    if diff > 0.05 and (diff / hist_prev_c) >= 0.005:
+                        ex_div_gap = round(diff, 2)
+                        for col in ("Open", "High", "Low", "Close"):
+                            df.loc[df.index < live_dt, col] = (
+                                df.loc[df.index < live_dt, col] - ex_div_gap
+                            ).clip(lower=0.01)
 
     new_row = pd.DataFrame(
         [
@@ -1353,7 +1457,7 @@ def precompute_universe_snapshot_vectors(stock_hist_dict: dict) -> dict:
 
 
 def clear_disk_hist_cache():
-    for f in glob.glob(".hist_base_cache_*.pkl"):
+    for f in glob.glob(os.path.join(BASE_DIR, ".hist_base_cache_*.pkl")):
         try:
             os.remove(f)
         except Exception:
@@ -1747,6 +1851,7 @@ def _fetch_tpex_index_eod_official() -> dict:
                     if dt and c_px:
                         valid_rows.append((dt, row, c_px))
                 if valid_rows:
+                    valid_rows.sort(key=lambda x: x[0])
                     dt_last, row_last, c_px = valid_rows[-1]
                     chg_v = (
                         _parse_signed_change(row_last[idx_chg])
@@ -2173,7 +2278,7 @@ def fetch_historical_base_data():
 
     # 4. 寫入當日磁碟快取並清理舊快取
     try:
-        for old_f in glob.glob(".hist_base_cache_*.pkl"):
+        for old_f in glob.glob(os.path.join(BASE_DIR, ".hist_base_cache_*.pkl")):
             if old_f != cache_path:
                 os.remove(old_f)
         tmp_pkl = f"{cache_path}.tmp"
@@ -2346,6 +2451,7 @@ def _fetch_fugle_single_index(
                     or item.get("tradeVolume")
                     or 0.0
                 ),
+                "source": "Fugle-指數",
             }
         }
     except Exception:
@@ -2407,13 +2513,13 @@ def fetch_fugle_realtime_quotes(api_key: str, target_codes: set) -> dict:
 
                     raw_c = item.get("closePrice")
                     is_trial_only = False
-                    if raw_c is None:
+                    if raw_c is None or _parse_num(raw_c) is None:
                         raw_c = item.get("lastPrice")
                         is_trial_only = True
-                    if raw_c is None or float(raw_c) <= 0:
+                    if raw_c is None or _parse_num(raw_c) is None:
                         raw_c = item.get("previousClose") or item.get("referencePrice")
                         is_trial_only = True
-                    if raw_c is None or float(raw_c) <= 0:
+                    if raw_c is None or _parse_num(raw_c) is None:
                         continue
 
                     close_px = float(raw_c)
@@ -2454,6 +2560,7 @@ def fetch_fugle_realtime_quotes(api_key: str, target_codes: set) -> dict:
                         "Prev_Close": prev_y,
                         "has_ref": has_ref,
                         "Volume": vol_val,
+                        "source": "Fugle-快照",
                     }
                 return part
             except Exception:
@@ -2487,36 +2594,79 @@ def fetch_fugle_realtime_quotes(api_key: str, target_codes: set) -> dict:
     return live_map
 
 
+def _is_newer_or_better_quote(
+    existing: dict,
+    candidate: dict,
+    is_off_hours: bool = False,
+) -> bool:
+    """判斷新抓到的報價是否應覆蓋既有快取（避免舊日收盤鎖死 0050 或指數，並防止盤後試撮蓋掉官方收盤）"""
+    if not candidate or float(candidate.get("Close", 0) or 0) <= 0:
+        return False
+    if not existing or float(existing.get("Close", 0) or 0) <= 0:
+        return True
+    old_dt = str(existing.get("date", "")).strip()
+    new_dt = str(candidate.get("date", "")).strip()
+    if new_dt > old_dt:
+        return True
+    if new_dt < old_dt:
+        return False
+    if candidate.get("has_ref") and not existing.get("has_ref"):
+        return True
+    if existing.get("has_ref") and not candidate.get("has_ref"):
+        return False
+    old_src = str(existing.get("source", ""))
+    new_src = str(candidate.get("source", ""))
+    if is_off_hours:
+        old_is_settled = old_src in ("官方日收盤", "MIS-成交") or old_src.startswith("Fugle")
+        new_is_settled = new_src in ("官方日收盤", "MIS-成交") or new_src.startswith("Fugle")
+        if old_is_settled and not new_is_settled:
+            return False
+        if new_is_settled and not old_is_settled:
+            return True
+        if old_src == "官方日收盤" and new_src != "官方日收盤":
+            return False
+    else:
+        old_is_live = old_src.startswith(("MIS-成交", "MIS-五檔", "MIS-指數", "Fugle"))
+        new_is_live = new_src.startswith(("MIS-成交", "MIS-五檔", "MIS-指數", "Fugle"))
+        if new_is_live and not old_is_live:
+            return True
+    old_tm = str(existing.get("time", "")).strip()
+    new_tm = str(candidate.get("time", "")).strip()
+    if new_tm > old_tm:
+        return True
+    return False
+
+
 def fetch_twse_realtime_quotes_parallel(
     extra_codes_tuple: tuple = (),
     index_only: bool = False,
 ) -> dict:
-    """證交所／櫃買中心 MIS 單波全並行即時盤價（上櫃頻道統一為 otc_代號.tw）"""
-    if index_only:
-        batches = ["tse_t00.tw|otc_t00.tw"]
-    else:
-        channels = ["tse_t00.tw", "otc_t00.tw", "tse_0050.tw"]
+    """證交所／櫃買中心 MIS 即時報價（優先獨立抓取加權、櫃買 otc_o00.tw 與 0050）"""
+    priority_channels = ["tse_t00.tw", "otc_o00.tw", "tse_0050.tw"]
+    priority_set = set(priority_channels)
+    batches = ["|".join(priority_channels)]
+
+    if not index_only:
+        channels = set()
         known_codes = {"0050"}
         for t in STOCK_UNIVERSE:
             c = strip_suffix(t)
             known_codes.add(c)
             if t.endswith(".TW"):
-                channels.append(f"tse_{c}.tw")
+                channels.add(f"tse_{c}.tw")
             elif t.endswith(".TWO"):
-                channels.append(f"otc_{c}.tw")
+                channels.add(f"otc_{c}.tw")
 
         if extra_codes_tuple:
             for raw_c in extra_codes_tuple:
                 c = strip_suffix(raw_c)
                 if c and c not in known_codes:
-                    channels.append(f"tse_{c}.tw")
-                    channels.append(f"otc_{c}.tw")
+                    channels.add(f"tse_{c}.tw")
+                    channels.add(f"otc_{c}.tw")
 
-        channels = sorted(list(set(channels)))
-        batches = [
-            "|".join(channels[i : i + 70])
-            for i in range(0, len(channels), 70)
-        ]
+        rest = sorted(ch for ch in channels if ch not in priority_set)
+        for i in range(0, len(rest), 70):
+            batches.append("|".join(rest[i : i + 70]))
 
     headers = {
         "User-Agent": "Mozilla/5.0",
@@ -2525,88 +2675,126 @@ def fetch_twse_realtime_quotes_parallel(
 
     def _p_px(val):
         try:
-            v = float(val)
+            s = str(val).replace(",", "").strip()
+            if not s or s in ("-", "--", "---", "N/A"):
+                return None
+            v = float(s)
             return v if v > 0 else None
         except Exception:
             return None
 
-    def _query_one_batch(idx_and_batch: tuple) -> dict:
+    def _parse_msg_array(msg_list: list) -> dict:
+        out = {}
+        for msg in msg_list:
+            code = str(msg.get("c", "")).strip()
+            d_str = str(msg.get("d", "")).strip()
+            stock_name = str(msg.get("n", "")).strip()
+            if not code or len(d_str) != 8:
+                continue
+
+            last_px = _p_px(msg.get("z"))
+            open_px = _p_px(msg.get("o"))
+            raw_y = _p_px(msg.get("y"))
+            price_src = "MIS-成交"
+
+            if last_px is None:
+                if code in ("t00", "o00"):
+                    last_px = open_px or raw_y
+                    price_src = "MIS-指數參考"
+                else:
+                    pz = _p_px(msg.get("pz"))
+                    bids = str(msg.get("b", "")).split("_")
+                    asks = str(msg.get("a", "")).split("_")
+                    b0 = _p_px(bids[0]) if bids else None
+                    a0 = _p_px(asks[0]) if asks else None
+                    last_px = pz or b0 or a0 or open_px or raw_y
+                    price_src = (
+                        "MIS-五檔/試撮" if (pz or b0 or a0) else "MIS-開盤/昨收"
+                    )
+
+            if last_px is None:
+                continue
+
+            open_px = open_px or last_px
+            high_px = _p_px(msg.get("h")) or last_px
+            low_px = _p_px(msg.get("l")) or last_px
+            prev_y = raw_y or last_px
+
+            try:
+                vol_lots = float(str(msg.get("v", 0)).replace(",", "").strip() or 0)
+            except Exception:
+                vol_lots = 0.0
+
+            dt_fmt = f"{d_str[:4]}-{d_str[4:6]}-{d_str[6:8]}"
+            ex_str = str(msg.get("ex", "")).strip().lower()
+            if code == "o00" or (code == "t00" and ex_str == "otc"):
+                k_code = "^TWOII"
+            elif code == "t00":
+                k_code = "^TWII"
+            else:
+                k_code = code
+
+            out[k_code] = {
+                "name": stock_name,
+                "date": dt_fmt,
+                "time": str(msg.get("t", "")),
+                "Open": open_px,
+                "High": max(high_px, last_px, open_px),
+                "Low": min(low_px, last_px, open_px),
+                "Close": last_px,
+                "Prev_Close": prev_y,
+                "has_ref": (raw_y is not None),
+                "Volume": vol_lots if code in ("t00", "o00") else vol_lots * 1000.0,
+                "source": price_src,
+            }
+        return out
+
+    def _query_one_batch(idx_and_batch: tuple, retry: bool = False) -> dict:
         b_idx, batch_str = idx_and_batch
-        if b_idx > 0:
-            time.sleep(0.08 * b_idx)
-        res = {}
+        if b_idx > 0 and not retry:
+            time.sleep(0.12 * b_idx)
+        sess = get_twse_session()
         ts_ms = int(time.time() * 1000)
         url = (
             "https://mis.twse.com.tw/stock/api/"
             f"getStockInfo.jsp?ex_ch={batch_str}&json=1&delay=0&_={ts_ms}"
         )
-        sess = get_twse_session()
         try:
-            resp = sess.get(url, headers=headers, timeout=4.5)
+            resp = sess.get(url, headers=headers, timeout=5.0)
             if resp.status_code != 200:
-                return res
-            payload = resp.json()
-            for msg in payload.get("msgArray", []):
-                code = str(msg.get("c", "")).strip()
-                d_str = str(msg.get("d", "")).strip()
-                stock_name = str(msg.get("n", "")).strip()
-                if not code or len(d_str) != 8:
-                    continue
-
-                last_px = _p_px(msg.get("z"))
-                open_px = _p_px(msg.get("o"))
-                raw_y = _p_px(msg.get("y"))
-                if last_px is None:
-                    if code == "t00":
-                        last_px = open_px or raw_y
-                    else:
-                        bids = str(msg.get("b", "")).split("_")
-                        asks = str(msg.get("a", "")).split("_")
-                        last_px = (
-                            (_p_px(bids[0]) if bids else None)
-                            or (_p_px(asks[0]) if asks else None)
-                            or open_px
-                            or raw_y
-                        )
-                if last_px is None:
-                    continue
-
-                open_px = open_px or last_px
-                high_px = _p_px(msg.get("h")) or last_px
-                low_px = _p_px(msg.get("l")) or last_px
-                prev_y = raw_y or last_px
-
-                try:
-                    vol_lots = float(msg.get("v", 0))
-                except Exception:
-                    vol_lots = 0.0
-
-                dt_fmt = f"{d_str[:4]}-{d_str[4:6]}-{d_str[6:8]}"
-                ex_str = str(msg.get("ex", "")).strip().lower()
-                if code == "t00":
-                    k_code = "^TWOII" if ex_str == "otc" else "^TWII"
-                else:
-                    k_code = code
-                res[k_code] = {
-                    "name": stock_name,
-                    "date": dt_fmt,
-                    "time": str(msg.get("t", "")),
-                    "Open": open_px,
-                    "High": max(high_px, last_px, open_px),
-                    "Low": min(low_px, last_px, open_px),
-                    "Close": last_px,
-                    "Prev_Close": prev_y,
-                    "has_ref": (raw_y is not None),
-                    "Volume": vol_lots if code == "t00" else vol_lots * 1000.0,
-                }
+                return {}
+            return _parse_msg_array(resp.json().get("msgArray", []))
         except Exception:
-            pass
-        return res
+            return {}
 
     live_map = {}
-    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as executor:
-        for partial_map in executor.map(_query_one_batch, enumerate(batches)):
-            live_map.update(partial_map)
+
+    # 1) 核心三標的獨立優先抓取，缺漏時先暖 cookie 再重試一次
+    core_map = _query_one_batch((0, batches[0]))
+    if not {"^TWII", "^TWOII", "0050"}.issubset(core_map.keys()):
+        try:
+            get_twse_session().get(
+                "https://mis.twse.com.tw/stock/fibest.jsp",
+                headers=headers,
+                timeout=4.0,
+            )
+        except Exception:
+            pass
+        core_retry = _query_one_batch((0, batches[0]), retry=True)
+        for k_r, v_r in core_retry.items():
+            if _is_newer_or_better_quote(core_map.get(k_r), v_r):
+                core_map[k_r] = v_r
+    live_map.update(core_map)
+
+    # 2) 其餘觀察池分批並行抓取（不覆蓋核心三標的）
+    if len(batches) > 1:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as executor:
+            for partial_map in executor.map(
+                _query_one_batch, enumerate(batches[1:], start=1)
+            ):
+                for k_p, v_p in partial_map.items():
+                    if k_p not in live_map:
+                        live_map[k_p] = v_p
 
     return live_map
 
@@ -2617,7 +2805,7 @@ def fetch_realtime_quotes_cached(
     fugle_key: str = "",
     prefer_fugle: bool = False,
 ):
-    """Fugle 混合補缺 ＋ 證交所 MIS ＋ 官方日收盤 ＋ 期交所台指期四重備援引擎"""
+    """Fugle 混合補缺 ＋ 證交所 MIS（優先加權/櫃買 o00/0050）＋ 官方日收盤 ＋ 期交所台指期四重備援引擎"""
     global FUGLE_LAST_STATUS
     target_codes = (
         {"0050"}
@@ -2628,7 +2816,7 @@ def fetch_realtime_quotes_cached(
     tw_now = datetime.datetime.now(TW_TZ)
     wd = tw_now.weekday()
     hhmm = tw_now.hour * 100 + tw_now.minute
-    # 時間閘門：09:00 正式開盤前（含 08:30~08:59 盤前模擬試撮）嚴格視為尚未開盤，防止試撮假單干擾
+    # 時間閘門：09:00 正式開盤前（含 08:30~08:59 盤前模擬試撮）嚴格鎖定前一交易日收盤基準
     is_pre_open = (wd < 5) and (830 <= hhmm < 900)
     is_off_hours = (wd >= 5) or (hhmm < 900) or (hhmm > 1435)
 
@@ -2644,21 +2832,31 @@ def fetch_realtime_quotes_cached(
             if live_map:
                 quote_source = "富果 Fugle 即時專線"
                 missing_stocks = sorted(list(target_codes - set(live_map.keys())))
-                missing_taiex = "^TWII" not in live_map
+                missing_core = any(
+                    k not in live_map for k in ("^TWII", "^TWOII", "0050")
+                )
 
-                if missing_taiex and not missing_stocks:
+                if missing_core and not missing_stocks:
                     twse_idx = fetch_twse_realtime_quotes_parallel(index_only=True)
-                    if "^TWII" in twse_idx:
-                        live_map["^TWII"] = twse_idx["^TWII"]
-                        FUGLE_LAST_STATUS["twse_patched"] = 1
-                        quote_source = "富果＋證交所指數補齊"
+                    patched = 0
+                    for k_c in ("^TWII", "^TWOII", "0050"):
+                        if k_c in twse_idx and _is_newer_or_better_quote(
+                            live_map.get(k_c), twse_idx[k_c], is_off_hours=is_off_hours
+                        ):
+                            live_map[k_c] = twse_idx[k_c]
+                            patched += 1
+                    if patched > 0:
+                        FUGLE_LAST_STATUS["twse_patched"] = patched
+                        quote_source = "富果＋證交所核心補齊"
                 elif missing_stocks:
                     twse_patch = fetch_twse_realtime_quotes_parallel(
                         extra_codes_tuple=tuple(missing_stocks)
                     )
                     patched = 0
                     for k_p, v_p in twse_patch.items():
-                        if k_p not in live_map:
+                        if _is_newer_or_better_quote(
+                            live_map.get(k_p), v_p, is_off_hours=is_off_hours
+                        ):
                             live_map[k_p] = v_p
                             patched += 1
                     if patched > 0:
@@ -2672,13 +2870,15 @@ def fetch_realtime_quotes_cached(
 
         missing_after_mis = target_codes - set(live_map.keys())
         if (
-            (missing_after_mis or "^TWII" not in live_map)
+            (missing_after_mis or "^TWII" not in live_map or "^TWOII" not in live_map)
             and fugle_key
             and not prefer_fugle
         ):
             fugle_map = fetch_fugle_realtime_quotes(fugle_key, target_codes)
             for k_f, v_f in fugle_map.items():
-                if k_f not in live_map:
+                if _is_newer_or_better_quote(
+                    live_map.get(k_f), v_f, is_off_hours=is_off_hours
+                ):
                     live_map[k_f] = v_f
             if fugle_map:
                 quote_source = (
@@ -2692,8 +2892,10 @@ def fetch_realtime_quotes_cached(
             eod_map = fetch_official_eod_snapshot(tuple(sorted(target_codes)))
             filled_cnt = 0
             for k_e, v_e in eod_map.items():
+                v_e_tagged = dict(v_e)
+                v_e_tagged.setdefault("source", "官方日收盤")
                 if k_e not in live_map:
-                    live_map[k_e] = v_e
+                    live_map[k_e] = v_e_tagged
                     filled_cnt += 1
             if filled_cnt > 0 and quote_source == "證交所盤後／官方日收盤":
                 quote_source = "證交所／櫃買官方日收盤"
@@ -2702,32 +2904,58 @@ def fetch_realtime_quotes_cached(
         if is_off_hours:
             taiex_eod = _fetch_twse_taiex_eod_official()
             if taiex_eod:
+                taiex_eod_tagged = dict(taiex_eod)
+                taiex_eod_tagged.setdefault("source", "官方日收盤")
                 existing_twii = live_map.get("^TWII")
                 if (
                     not existing_twii
                     or not existing_twii.get("has_ref")
-                    or taiex_eod["date"] > existing_twii.get("date", "")
+                    or taiex_eod_tagged["date"] > existing_twii.get("date", "")
+                    or (
+                        taiex_eod_tagged["date"] == existing_twii.get("date", "")
+                        and taiex_eod_tagged.get("has_ref")
+                    )
                 ):
-                    live_map["^TWII"] = taiex_eod
+                    live_map["^TWII"] = taiex_eod_tagged
 
             tpex_eod = _fetch_tpex_index_eod_official()
             if tpex_eod:
+                tpex_eod_tagged = dict(tpex_eod)
+                tpex_eod_tagged.setdefault("source", "官方日收盤")
                 existing_twoii = live_map.get("^TWOII")
                 if (
                     not existing_twoii
                     or not existing_twoii.get("has_ref")
-                    or tpex_eod["date"] > existing_twoii.get("date", "")
+                    or tpex_eod_tagged["date"] > existing_twoii.get("date", "")
+                    or (
+                        tpex_eod_tagged["date"] == existing_twoii.get("date", "")
+                        and tpex_eod_tagged.get("has_ref")
+                    )
                 ):
-                    live_map["^TWOII"] = tpex_eod
+                    live_map["^TWOII"] = tpex_eod_tagged
 
-        if is_off_hours and (final_missing or "^TWII" not in live_map or "^TWOII" not in live_map):
+        need_core_backup = any(k not in live_map for k in ("^TWII", "^TWOII", "0050"))
+        if is_off_hours and (not is_pre_open) and (final_missing or need_core_backup):
             mis_backup = fetch_twse_realtime_quotes_parallel(
                 extra_codes_tuple,
                 index_only=(len(final_missing) == 0),
             )
             for k_m, v_m in mis_backup.items():
-                if k_m not in live_map:
+                if _is_newer_or_better_quote(
+                    live_map.get(k_m), v_m, is_off_hours=True
+                ):
                     live_map[k_m] = v_m
+        elif is_off_hours and (not is_pre_open):
+            # 盤後輕量核對核心頻道，避免 eod_map 快取落後一日鎖死 0050
+            mis_core = fetch_twse_realtime_quotes_parallel(index_only=True)
+            for k_m, v_m in mis_core.items():
+                if k_m == "0050" or str(v_m.get("date", "")) > str(
+                    live_map.get(k_m, {}).get("date", "")
+                ):
+                    if _is_newer_or_better_quote(
+                        live_map.get(k_m), v_m, is_off_hours=True
+                    ):
+                        live_map[k_m] = v_m
 
         txf_info = fut_txf.result()
 
@@ -2736,7 +2964,6 @@ def fetch_realtime_quotes_cached(
     tw_now_str = tw_now.strftime("%Y-%m-%d %H:%M:%S")
     live_ok = len(live_map) > 0 and not is_off_hours
     return live_map, tw_now_str, quote_source, live_ok, is_pre_open, txf_info
-
 
 def compute_synthetic_otc_benchmark(
     stock_hist_dict: dict,
@@ -3089,6 +3316,14 @@ def scan_stage2_vectorized(
 ### 6. 套用專業 CSS 與側邊欄控制面板（獨立於自動輪詢外防止中斷）
 ### ==========================================================
 inject_pro_css()
+if not st.session_state.get("_data_load_ok", True):
+    _load_err = st.session_state.get("_data_load_err", "")
+    st.error(
+        f"⛔ **偵測到 `portfolio_data.json` 讀取異常或路徑風險**：`{_load_err}`\n\n"
+        f"系統已自動鎖定存檔保護，**禁止自動覆蓋原檔**。目前鎖定路徑：`{DATA_FILE}`"
+    )
+if st.session_state.get("_data_path_notice"):
+    st.warning(st.session_state["_data_path_notice"])
 fugle_api_key = get_fugle_api_key()
 
 st.sidebar.markdown("### ⚡ 即時行情引擎控制")
@@ -3196,6 +3431,22 @@ only_open_sec_val = flt_c3.checkbox(
 ### ==========================================================
 ### 8. 局部自動刷新工作區（大盤儀表 ＋ Stage 1/2 向量雷達 ＋ Stage 3 出場監控）
 ### ==========================================================
+def format_ma_checklist(row: pd.Series) -> str:
+    """輸出多空燈號逐項均線檢核明細（60MA 僅供參考，不參與 bull_switch / otc_bull 判定）"""
+    c = float(row.get("Close", 0.0) or 0.0)
+    ma5 = float(row.get("MA5", 0.0) or 0.0)
+    ma10 = float(row.get("MA10", 0.0) or 0.0)
+    ma20 = float(row.get("MA20", 0.0) or 0.0)
+    ma60 = float(row.get("MA60", 0.0) or 0.0)
+    return (
+        f"5MA{'✓' if (ma5 > 0 and c > ma5) else '✗'}｜"
+        f"10MA{'✓' if (ma10 > 0 and c > ma10) else '✗'}｜"
+        f"20MA{'✓' if (ma20 > 0 and c > ma20) else '✗'}｜"
+        f"5>10{'✓' if (ma5 > ma10 > 0) else '✗'}｜"
+        f"60MA(參考){'✓' if (ma60 > 0 and c > ma60) else '✗'}"
+    )
+
+
 @st.fragment(run_every=10 if auto_refresh_10s else None)
 def render_live_monitoring_fragment(
     kw_filter: str,
@@ -3769,18 +4020,32 @@ def render_live_monitoring_fragment(
         )
 
     otc_light = "🟢 多頭" if otc_bull else "🔴 轉弱"
+    taiex_chk_str = format_ma_checklist(idx)
+    taiex_status_line = f"加權檢核：<code>{taiex_chk_str}</code>"
     if not otc_df.empty:
         _or_b = otc_df.iloc[-1]
+        otc_chk_str = format_ma_checklist(_or_b)
         otc_status_line = (
             f"櫃買指數（TPEx）：<b>{otc_light}</b> ｜ 點位 <b>{_or_b['Close']:.2f}</b>"
             f" ｜ 5MA {_or_b['MA5']:.2f} / 10MA {_or_b['MA10']:.2f} / 20MA {_or_b['MA20']:.2f} / 60MA {_or_b['MA60']:.2f}"
-            f"（41檔 .TWO 合成基準：{otc_bench['close']:.2f}）"
+            f"（檢核：<code>{otc_chk_str}</code>｜41檔合成：{otc_bench['close']:.2f}）"
         )
     else:
+        _bc, _m5, _m10, _m20 = (
+            otc_bench["close"],
+            otc_bench["ma5"],
+            otc_bench["ma10"],
+            otc_bench["ma20"],
+        )
+        otc_chk_str = (
+            f"5MA{'✓' if _bc > _m5 else '✗'}｜10MA{'✓' if _bc > _m10 else '✗'}｜"
+            f"20MA{'✓' if _bc > _m20 else '✗'}｜5>10{'✓' if _m5 > _m10 else '✗'}"
+        )
         otc_status_line = (
             f"櫃買基準（{otc_bench['count']} 檔 .TWO 合成）：<b>{otc_light}</b> "
             f"｜ 指數 <b>{otc_bench['close']:.2f}</b>（{otc_bench['chg_pct']:+.2f}%）"
             f"｜ 5MA {otc_bench['ma5']:.2f} / 10MA {otc_bench['ma10']:.2f} / 20MA {otc_bench['ma20']:.2f}"
+            f"（檢核：<code>{otc_chk_str}</code>）"
         )
 
     if bull_switch and otc_bull:
@@ -3790,7 +4055,7 @@ def render_live_monitoring_fragment(
             <div class="regime-box regime-bull">
                 <b>🟢 大盤綠燈 ＋ 🟢 櫃買基準綠燈 ➔ 雙綠燈全攻模式（單筆風險 1.0R｜全池 200 檔開放）</b><br>
                 加權指數與櫃買基準同步站上 5MA / 10MA / 20MA 且 5MA &gt; 10MA ➔ 開放上市 <code>.TW</code> 與上櫃 <code>.TWO</code> 全池五道濾網開倉（每日限新開 1 倉、同細分族群限持 1 檔）。<br>
-                <span style="font-size:0.86rem; opacity:0.92;">📊 {otc_status_line}</span>
+                <span style="font-size:0.86rem; opacity:0.92;">📊 {taiex_status_line} ｜ {otc_status_line}</span>
             </div>
             """,
             unsafe_allow_html=True,
@@ -3801,8 +4066,8 @@ def render_live_monitoring_fragment(
             f"""
             <div class="regime-box regime-defense">
                 <b>🟢 大盤綠燈 ＋ 🔴 櫃買基準轉弱 ➔ C 組輔助濾網：切換權值／上市防禦模式（單筆風險降為 0.75R｜僅限上市 <code>.TW</code> 開倉）</b><br>
-                加權指數維持多頭排列，但 41 檔 <code>.TWO</code> 櫃買基準跌破短中期均線或 5MA &le; 10MA ➔ 自動過濾排除上櫃 <code>.TWO</code> 開倉並將單筆風險降檔至 <b>0.75R</b>（每日限新開 1 倉、同細分族群限持 1 檔）。<br>
-                <span style="font-size:0.86rem; opacity:0.92;">📊 {otc_status_line}</span>
+                加權指數維持多頭排列，但櫃買基準跌破短中期均線或 5MA &le; 10MA ➔ 自動過濾排除上櫃 <code>.TWO</code> 開倉並將單筆風險降檔至 <b>0.75R</b>（每日限新開 1 倉、同細分族群限持 1 檔）。<br>
+                <span style="font-size:0.86rem; opacity:0.92;">📊 {taiex_status_line} ｜ {otc_status_line}</span>
             </div>
             """,
             unsafe_allow_html=True,
@@ -3814,11 +4079,22 @@ def render_live_monitoring_fragment(
             <div class="regime-box regime-bear">
                 <b>🔴 大盤多頭開關關閉（全面空手抱現金觀望｜嚴禁新開倉）</b><br>
                 加權指數未同時站上短中期均線或 5MA 未大於 10MA ➔ 嚴禁買進任何個股或逆勢搶反彈，保留現金靜待大盤重回多頭排列。<br>
-                <span style="font-size:0.86rem; opacity:0.92;">📊 {otc_status_line}</span>
+                <span style="font-size:0.86rem; opacity:0.92;">📊 {taiex_status_line} ｜ {otc_status_line}</span>
             </div>
             """,
             unsafe_allow_html=True,
         )
+
+    _tw_q = live_map.get("^TWII", {})
+    _otc_q = live_map.get("^TWOII", {})
+    _e50_q = live_map.get("0050", {})
+    _e50_px = f"{float(_e50_q['Close']):.2f}" if _e50_q.get("Close") else "缺"
+    _tw_info = f"{_tw_q.get('date', '-')} {_tw_q.get('time', '-')}（{_tw_q.get('source', '歷史備援')}）"
+    _otc_info = f"{_otc_q.get('date', '-')} {_otc_q.get('time', '-')}（{_otc_q.get('source', '歷史/合成備援')}）"
+    _e50_info = f"{_e50_px} {_e50_q.get('date', '-')} {_e50_q.get('time', '-')}（{_e50_q.get('source', '歷史備援')}）"
+    st.caption(
+        f"🔎 核心報價核對｜加權：{_tw_info}｜櫃買：{_otc_info}｜0050：{_e50_info}"
+    )
 
     render_stage_header(
         f"🎯 選股雷達（Stage 1）：{TOTAL_UNIVERSE} 檔主流標的五道濾網掃描",
