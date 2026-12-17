@@ -4990,8 +4990,8 @@ def render_live_monitoring_fragment(
                     f"🟢 階段三｜+2R 主升段鎖利（最高 +{max_r:.2f}R）："
                     f"全倉沿 20MA（{ma20:.2f}）續抱，有效防守 {eff_defense:.2f} 元"
                 )
-        elif max_r >= 1.0:
-            eff_defense = max(init_stp, be_price)
+            elif max_r >= 1.0:
+                eff_defense = max(init_stp, be_price)
             if curr_c < eff_defense:
                 action = (
                     f"🚨 觸及 +1R 保本底線（{eff_defense:.2f}）："
@@ -5002,8 +5002,8 @@ def render_live_monitoring_fragment(
                     f"🟡 階段二｜+1R 全倉保本（最高 +{max_r:.2f}R）："
                     f"盤前掛 {eff_defense:.2f} 元保本智慧單，全倉續抱衝刺 +2R"
                 )
-        else:
-            eff_defense = init_stp
+            else:
+                eff_defense = init_stp
             if curr_c < init_stp:
                 action = (
                     f"🚨 觸發鎖定停損（跌破 {init_stp:.2f}）："
