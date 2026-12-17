@@ -4828,64 +4828,39 @@ def render_live_monitoring_fragment(
         disp_name = resolve_stock_name(raw_code, live_map)
 
         if raw_code == "0050" and not etf_df.empty:
-            er = etf_df.iloc[-1]
-            curr_c = float(er["Close"])
-            ma20_e = float(er["MA20"])
-            strat_tag = str(item.get("策略標籤", "趨勢")).strip() or "趨勢"
-            low_e = round_tw_tick(
-                locked_stp
-                if locked_stp > 0
-                else float(etf_df.tail(15)["Low"].min()),
-                mode="floor",
-            )
             s_det = calc_sell_detail("0050", curr_c, shares)
-            net_pnl = s_det["net_proceeds"] - b_det["total_cost"]
-            net_roi = (
-                (net_pnl / b_det["total_cost"] * 100)
-                if b_det["total_cost"] > 0
-                else 0.0
+            # 含稅損益兩平價（若上方已有變數 be_price 可直接使用；此處沿用函式自動對齊）
+            be_price = calc_exact_breakeven("0050", avg_cost, shares)
+
+            # 計算目前含稅報酬率與 1R 風險單位
+            buy_cost = calc_buy_detail(avg_cost, shares)["total_cost"]
+            net_pnl = s_det["net_proceeds"] - buy_cost
+            roi_pct = (net_pnl / buy_cost * 100.0) if buy_cost > 0 else 0.0
+
+            # 1R 定義：買進均價到鎖定初始停損的每股價差 + 雙邊稅費緩衝
+            one_r_unit = max(
+                0.01, (avg_cost - low_e) + avg_cost * CONFIG["tax_fee_buffer"]
             )
-            if strat_tag == "搶反彈0050":
-                peak_e = max(buy_p, curr_c)
-                if entry_dt_str:
-                    try:
-                        entry_ts_e = pd.to_datetime(entry_dt_str)
-                        after_e = etf_df.loc[etf_df.index > entry_ts_e]
-                        if not after_e.empty:
-                            peak_e = max(
-                                peak_e,
-                                float(after_e["High"].max()),
-                                float(after_e["Close"].max()),
-                            )
-                    except Exception:
-                        pass
-                rps_e = buy_p - low_e
-                max_r_e = (peak_e - buy_p) / rps_e if rps_e > 0 else 0.0
-                be_e = max(
-                    exact_be,
-                    round_tw_tick(buy_p * CONFIG["breakeven_buffer"], mode="ceil"),
+            r_mult = (curr_c - avg_cost) / one_r_unit
+
+            # 防守價邏輯：達 +1R 或含稅報酬達 +4.0% 時，自動上移至含稅損益兩平價（否則守初始停損）
+            if r_mult >= 1.0 or roi_pct >= 4.0:
+                eff_0050 = max(low_e, be_price)
+                reason_tag = (
+                    f"已達保本條件 (R={r_mult:+.2f}R / 報酬={roi_pct:+.2f}%)，防守上移至含稅兩平"
                 )
-                ma20_fl = round_tw_tick(ma20_e, mode="floor")
-                if curr_c >= ma20_e:
-                    eff_0050 = max(low_e, ma20_fl, be_e if max_r_e >= 1.0 else low_e)
-                    mode_note = f"搶反彈已站回 20MA（{ma20_e:.2f}）"
-                elif max_r_e >= 1.0:
-                    eff_0050 = max(low_e, be_e)
-                    mode_note = f"搶反彈 +1R 保本（最高 +{max_r_e:.2f}R｜未站上 20MA 前不套月線賣出）"
-                else:
-                    eff_0050 = low_e
-                    mode_note = f"搶反彈初始防守（最高 +{max_r_e:.2f}R｜守 15日低點 {low_e:.2f}）"
-                if curr_c < eff_0050:
-                    action = f"🚨 跌破 0050 搶反彈防守（{eff_0050:.2f}）：13:15 全數賣出 {shares} 股"
-                else:
-                    action = f"🟡 0050 續抱（{mode_note}）：有效防守 {eff_0050:.2f} 元"
-                shown_be = be_e
             else:
-                eff_0050 = max(low_e, round_tw_tick(ma20_e, mode="floor"))
-                if curr_c < eff_0050:
-                    action = f"🚨 跌破 0050 防守線（{eff_0050:.2f}）：13:15 全數賣出 {shares} 股"
-                else:
-                    action = f"🟢 0050 續抱：有效防守 {eff_0050:.2f} 元（20MA={ma20_e:.2f}）"
+                eff_0050 = low_e
+                reason_tag = (
+                    f"尚未達 +1R/+4% (R={r_mult:+.2f}R / 報酬={roi_pct:+.2f}%)，續守初始停損"
+                )
+
+            if curr_c < eff_0050:
+                action = f"🚨 跌破 0050 防守線（{eff_0050:.2f}）：13:15 全數賣出 {shares} 股"
+            else:
+                action = (
+                    f"🟢 0050 續抱：有效防守 {eff_0050:.2f} 元（{reason_tag}）"
+                )
                 shown_be = exact_be
 
             exit_results.append(
