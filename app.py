@@ -4980,40 +4980,40 @@ def render_live_monitoring_fragment(
                 one_r_lock = round_tw_tick(buy_p + rps, mode="floor")
                 ma20_floor = round_tw_tick(ma20, mode="floor")
                 eff_defense = max(init_stp, be_price, one_r_lock, ma20_floor)
-            if curr_c < eff_defense:
-                action = (
-                    f"🚨 跌破 +2R 移動停利線（{eff_defense:.2f}｜20MA={ma20:.2f}）："
-                    f"13:15 全數賣出 {shares} 股"
-                )
-            else:
-                action = (
-                    f"🟢 階段三｜+2R 主升段鎖利（最高 +{max_r:.2f}R）："
-                    f"全倉沿 20MA（{ma20:.2f}）續抱，有效防守 {eff_defense:.2f} 元"
-                )
+                if curr_c < eff_defense:
+                    action = (
+                        f"🚨 跌破 +2R 移動停利線（{eff_defense:.2f}｜20MA={ma20:.2f}）："
+                        f"13:15 全數賣出 {shares} 股"
+                    )
+                else:
+                    action = (
+                        f"🟢 階段三｜+2R 主升段鎖利（最高 +{max_r:.2f}R）："
+                        f"全倉沿 20MA（{ma20:.2f}）續抱，有效防守 {eff_defense:.2f} 元"
+                    )
             elif max_r >= 1.0:
                 eff_defense = max(init_stp, be_price)
-            if curr_c < eff_defense:
-                action = (
-                    f"🚨 觸及 +1R 保本底線（{eff_defense:.2f}）："
-                    f"13:15 全數賣出 {shares} 股"
-                )
-            else:
-                action = (
-                    f"🟡 階段二｜+1R 全倉保本（最高 +{max_r:.2f}R）："
-                    f"盤前掛 {eff_defense:.2f} 元保本智慧單，全倉續抱衝刺 +2R"
-                )
+                if curr_c < eff_defense:
+                    action = (
+                        f"🚨 觸及 +1R 保本底線（{eff_defense:.2f}）："
+                        f"13:15 全數賣出 {shares} 股"
+                    )
+                else:
+                    action = (
+                        f"🟡 階段二｜+1R 全倉保本（最高 +{max_r:.2f}R）："
+                        f"盤前掛 {eff_defense:.2f} 元保本智慧單，全倉續抱衝刺 +2R"
+                    )
             else:
                 eff_defense = init_stp
-            if curr_c < init_stp:
-                action = (
-                    f"🚨 觸發鎖定停損（跌破 {init_stp:.2f}）："
-                    f"13:15 全數賣出 {shares} 股"
-                )
-            else:
-                action = (
-                    f"🛡️ 階段一｜初始防守（最高 +{max_r:.2f}R）："
-                    f"13:15 嚴守停損 {init_stp:.2f} 元（達 +1R 自動上移保本）"
-                )
+                if curr_c < init_stp:
+                    action = (
+                        f"🚨 觸發鎖定停損（跌破 {init_stp:.2f}）："
+                        f"13:15 全數賣出 {shares} 股"
+                    )
+                else:
+                    action = (
+                        f"🛡️ 階段一｜初始防守（最高 +{max_r:.2f}R）："
+                        f"13:15 嚴守停損 {init_stp:.2f} 元（達 +1R 自動上移保本）"
+                    )
 
         exit_results.append(
             {
