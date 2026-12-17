@@ -4957,11 +4957,11 @@ def render_live_monitoring_fragment(
                     entry_ts = pd.to_datetime(entry_dt_str)
                     after_entry_df = sdf.loc[sdf.index > entry_ts]
                     if not after_entry_df.empty:
-                    peak_p = max(
-                    peak_p,
-                    float(after_entry_df["High"].max()),
-                    float(after_entry_df["Close"].max()),
-                    )
+                        peak_p = max(
+                        peak_p,
+                        float(after_entry_df["High"].max()),
+                        float(after_entry_df["Close"].max()),
+                        )
                     except Exception:
                         pass
 
