@@ -4976,10 +4976,10 @@ def render_live_monitoring_fragment(
         )
 
         # v5.1 三階段全倉移動停利邏輯（高盈虧比定案版：不因 5MA/10MA 洗盤提前砍半）
-        if max_r >= 2.0:
-            one_r_lock = round_tw_tick(buy_p + rps, mode="floor")
-            ma20_floor = round_tw_tick(ma20, mode="floor")
-            eff_defense = max(init_stp, be_price, one_r_lock, ma20_floor)
+            if max_r >= 2.0:
+                one_r_lock = round_tw_tick(buy_p + rps, mode="floor")
+                ma20_floor = round_tw_tick(ma20, mode="floor")
+                eff_defense = max(init_stp, be_price, one_r_lock, ma20_floor)
             if curr_c < eff_defense:
                 action = (
                     f"🚨 跌破 +2R 移動停利線（{eff_defense:.2f}｜20MA={ma20:.2f}）："
