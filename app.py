@@ -4827,7 +4827,6 @@ def render_live_monitoring_fragment(
         exact_be = calc_exact_breakeven(raw_code, buy_p, shares)
         disp_name = resolve_stock_name(raw_code, live_map)
 
-        if  raw_code == "0050" and not etf_df.empty:
         if raw_code == "0050" and not etf_df.empty:
             etf_last = etf_df.iloc[-1]
             curr_c = float(etf_last["Close"])
