@@ -4839,7 +4839,6 @@ def render_live_monitoring_fragment(
                 low_e = round_tw_tick(raw_low_e, mode="floor")
 
             s_det = calc_sell_detail("0050", curr_c, shares)
-            s_det = calc_sell_detail("0050", curr_c, shares)
             # 含稅損益兩平價（若上方已有變數 be_price 可直接使用；此處沿用函式自動對齊）
             be_price = calc_exact_breakeven("0050", avg_cost, shares)
     
