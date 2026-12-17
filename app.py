@@ -4965,9 +4965,9 @@ def render_live_monitoring_fragment(
                 except Exception:
                     pass
 
-        rps = buy_p - init_stp
-        max_r = (peak_p - buy_p) / rps if rps > 0 else 0.0
-        be_price = max(
+            rps = buy_p - init_stp
+            max_r = (peak_p - buy_p) / rps if rps > 0 else 0.0
+            be_price = max(
             exact_be,
             round_tw_tick(
                 buy_p * CONFIG["breakeven_buffer"],
