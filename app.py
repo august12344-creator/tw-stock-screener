@@ -4936,7 +4936,7 @@ def render_live_monitoring_fragment(
             else 0.0
         )
 
-        if locked_stp > 0:
+    if locked_stp > 0:
             init_stp = round_tw_tick(locked_stp, mode="floor")
         else:
             _, init_stp = compute_initial_stop_for_holding(
