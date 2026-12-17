@@ -4922,15 +4922,15 @@ def render_live_monitoring_fragment(
             )
             continue
 
-        s_name, _ = STOCK_UNIVERSE[matched_t]
-        sdf = held_stock_dfs[matched_t]
-        sr = sdf.iloc[-1]
-        curr_c = float(sr["Close"])
-        ma20 = float(sr["MA20"])
-
-        s_det = calc_sell_detail(raw_code, curr_c, shares)
-        net_pnl = s_det["net_proceeds"] - b_det["total_cost"]
-        net_roi = (
+            s_name, _ = STOCK_UNIVERSE[matched_t]
+            sdf = held_stock_dfs[matched_t]
+            sr = sdf.iloc[-1]
+            curr_c = float(sr["Close"])
+            ma20 = float(sr["MA20"])
+    
+            s_det = calc_sell_detail(raw_code, curr_c, shares)
+            net_pnl = s_det["net_proceeds"] - b_det["total_cost"]
+            net_roi = (
             (net_pnl / b_det["total_cost"] * 100)
             if b_det["total_cost"] > 0
             else 0.0
