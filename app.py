@@ -4828,6 +4828,18 @@ def render_live_monitoring_fragment(
         disp_name = resolve_stock_name(raw_code, live_map)
 
         if  raw_code == "0050" and not etf_df.empty:
+        if raw_code == "0050" and not etf_df.empty:
+            etf_last = etf_df.iloc[-1]
+            curr_c = float(etf_last["Close"])
+            ma20_e = float(etf_last["MA20"]) if pd.notna(etf_last.get("MA20")) else curr_c
+            if locked_stp > 0:
+            low_e = locked_stp
+            else:
+                prev_lows_e = etf_df["Low"].iloc[-6:-1] if len(etf_df) >= 6 else etf_df["Low"]
+                raw_low_e = float(prev_lows_e.min()) if prev_lows_e.notna().any() else curr_c
+                low_e = round_tw_tick(raw_low_e, mode="floor")
+
+            s_det = calc_sell_detail("0050", curr_c, shares)
             s_det = calc_sell_detail("0050", curr_c, shares)
             # 含稅損益兩平價（若上方已有變數 be_price 可直接使用；此處沿用函式自動對齊）
             be_price = calc_exact_breakeven("0050", avg_cost, shares)
