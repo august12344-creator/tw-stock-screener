@@ -1533,7 +1533,7 @@ def precompute_universe_snapshot_vectors(stock_hist_dict: dict) -> dict:
         last_hist_date_str.append(_norm_date_str(last_dt))
         close_tail_rows.append(c_arr[-62:])
         low_tail_rows.append(l_arr[-5:])
-        vol_tail_rows.append(v_arr[-20:])
+        vol_tail_rows.append(v_arr[-21:])
 
     n_ok = len(codes)
     return {
@@ -1560,7 +1560,7 @@ def precompute_universe_snapshot_vectors(stock_hist_dict: dict) -> dict:
             np.vstack(low_tail_rows) if n_ok else np.empty((0, 5), dtype=np.float64)
         ),
         "vol_tail": (
-            np.vstack(vol_tail_rows) if n_ok else np.empty((0, 20), dtype=np.float64)
+            np.vstack(vol_tail_rows) if n_ok else np.empty((0, 21), dtype=np.float64)
         ),
     }
 
@@ -2110,7 +2110,12 @@ def fetch_historical_base_data():
                     ):
                         _cache_fresh_ok = False
                 if c_lag_cnt <= 5 and _cache_fresh_ok:
-                    if not isinstance(cached_pkg[5], dict) or "close_tail" not in cached_pkg[5]:
+                    if (
+                        not isinstance(cached_pkg[5], dict)
+                        or "close_tail" not in cached_pkg[5]
+                        or "vol_tail" not in cached_pkg[5]
+                        or cached_pkg[5]["vol_tail"].shape[1] < 21
+                    ):
                         upgraded_vec = precompute_universe_snapshot_vectors(cached_pkg[4])
                         return (
                             cached_pkg[0],
@@ -2596,24 +2601,30 @@ def _fetch_fugle_single_index(
         if resp.status_code != 200:
             return {}
         item = resp.json()
+        raw_cp = _parse_num(item.get("closePrice"))
+        is_real_trade = raw_cp is not None
         raw_c = (
-            item.get("closePrice")
-            or item.get("lastPrice")
-            or item.get("previousClose")
-            or item.get("referencePrice")
+            raw_cp
+            or _parse_num(item.get("lastPrice"))
+            or _parse_num(item.get("previousClose"))
+            or _parse_num(item.get("referencePrice"))
         )
-        if raw_c is None or float(raw_c) <= 0:
+        if raw_c is None or raw_c <= 0:
             return {}
         close_px = float(raw_c)
-        open_px = float(item.get("openPrice") or close_px)
-        high_px = float(item.get("highPrice") or close_px)
-        low_px = float(item.get("lowPrice") or close_px)
-        raw_prev = item.get("previousClose") or item.get("referencePrice")
-        prev_y = (
-            float(raw_prev)
-            if (raw_prev is not None and float(raw_prev) > 0)
-            else close_px
-        )
+        raw_o = _parse_num(item.get("openPrice"))
+        raw_h = _parse_num(item.get("highPrice"))
+        raw_l = _parse_num(item.get("lowPrice"))
+        has_open = raw_o is not None
+        open_px = raw_o if raw_o is not None else close_px
+        if is_real_trade:
+            high_px = max(raw_h or close_px, close_px, open_px)
+            low_px = min(raw_l or close_px, close_px, open_px)
+        else:
+            high_px = raw_h if raw_h is not None else open_px
+            low_px = raw_l if raw_l is not None else open_px
+        raw_prev = _parse_num(item.get("previousClose")) or _parse_num(item.get("referencePrice"))
+        prev_y = float(raw_prev) if (raw_prev is not None and raw_prev > 0) else close_px
         dt_fmt = str(item.get("date") or fallback_dt).strip()
         return {
             k_code: {
@@ -2621,11 +2632,13 @@ def _fetch_fugle_single_index(
                 "date": dt_fmt,
                 "time": fallback_tm,
                 "Open": open_px,
-                "High": max(high_px, close_px, open_px),
-                "Low": min(low_px, close_px, open_px),
+                "High": high_px,
+                "Low": low_px,
                 "Close": close_px,
                 "Prev_Close": prev_y,
-                "has_ref": (raw_prev is not None and float(raw_prev) > 0),
+                "has_ref": (raw_prev is not None and raw_prev > 0),
+                "has_open": has_open,
+                "is_real_trade": is_real_trade,
                 "Volume": float(
                     item.get("total", {}).get("tradeVolume")
                     or item.get("tradeVolume")
@@ -2691,28 +2704,41 @@ def fetch_fugle_realtime_quotes(api_key: str, target_codes: set) -> tuple:
                     else:
                         continue
 
-                    raw_c = item.get("closePrice")
+                    raw_c = _parse_num(item.get("closePrice"))
                     is_trial_only = False
-                    if raw_c is None or _parse_num(raw_c) is None:
-                        raw_c = item.get("lastPrice")
+                    if raw_c is None:
+                        raw_c = _parse_num(item.get("lastPrice"))
                         is_trial_only = True
-                    if raw_c is None or _parse_num(raw_c) is None:
-                        raw_c = item.get("previousClose") or item.get("referencePrice")
+                    if raw_c is None:
+                        raw_c = _parse_num(item.get("previousClose")) or _parse_num(
+                            item.get("referencePrice")
+                        )
                         is_trial_only = True
-                    if raw_c is None or _parse_num(raw_c) is None:
+                    if raw_c is None:
                         continue
 
                     close_px = float(raw_c)
-                    open_px = float(item.get("openPrice") or close_px)
-                    high_px = float(item.get("highPrice") or close_px)
-                    low_px = float(item.get("lowPrice") or close_px)
+                    is_real_trade = not is_trial_only
+                    raw_o = _parse_num(item.get("openPrice"))
+                    raw_h = _parse_num(item.get("highPrice"))
+                    raw_l = _parse_num(item.get("lowPrice"))
+                    has_open = raw_o is not None
+                    open_px = raw_o if raw_o is not None else close_px
+                    if is_real_trade:
+                        high_px = max(raw_h or close_px, close_px, open_px)
+                        low_px = min(raw_l or close_px, close_px, open_px)
+                    else:
+                        high_px = raw_h if raw_h is not None else open_px
+                        low_px = raw_l if raw_l is not None else open_px
 
-                    raw_prev = item.get("previousClose") or item.get("referencePrice")
-                    raw_chg = item.get("change")
-                    if raw_prev is not None and float(raw_prev) > 0:
+                    raw_prev = _parse_num(item.get("previousClose")) or _parse_num(
+                        item.get("referencePrice")
+                    )
+                    raw_chg = _parse_signed_change(item.get("change"))
+                    if raw_prev is not None and raw_prev > 0:
                         prev_y = float(raw_prev)
                         has_ref = True
-                    elif not is_trial_only and raw_chg is not None:
+                    elif is_real_trade and raw_chg is not None:
                         prev_y = round(close_px - float(raw_chg), 4)
                         has_ref = True
                     else:
@@ -2743,11 +2769,13 @@ def fetch_fugle_realtime_quotes(api_key: str, target_codes: set) -> tuple:
                         "date": dt_fmt,
                         "time": tick_tm,
                         "Open": open_px,
-                        "High": max(high_px, close_px, open_px),
-                        "Low": min(low_px, close_px, open_px),
+                        "High": high_px,
+                        "Low": low_px,
                         "Close": close_px,
                         "Prev_Close": prev_y,
                         "has_ref": has_ref,
+                        "has_open": has_open,
+                        "is_real_trade": is_real_trade,
                         "Volume": vol_val,
                         "source": "Fugle-快照",
                     }
@@ -2783,57 +2811,64 @@ def fetch_fugle_realtime_quotes(api_key: str, target_codes: set) -> tuple:
     return live_map, status_info
 
 
+_REAL_TRADE_SOURCES = {
+    "MIS-成交",
+    "Fugle-快照",
+    "Fugle-指數",
+    "官方日收盤",
+    "MIS-指數參考",
+}
+
+
+def _quote_rank(q: dict) -> tuple:
+    """報價優先級元組：(日期, 是否真實成交價, 時間HH:MM:SS, 是否有參考昨收)"""
+    if not q:
+        return ("", 0, "", 0)
+    dt = _norm_date_str(q.get("date"))
+    tm = str(q.get("time", "")).strip()
+    src = str(q.get("source", "")).strip()
+    is_real = 1 if q.get("is_real_trade", src in _REAL_TRADE_SOURCES) else 0
+    has_ref = 1 if q.get("has_ref") else 0
+    return (dt, is_real, tm, has_ref)
+
+
 def _is_newer_or_better_quote(
     existing: dict,
     candidate: dict,
     is_off_hours: bool = False,
 ) -> bool:
-    """判斷新抓到的報價是否應覆蓋既有快取（避免舊日收盤鎖死 0050 或指數，並防止盤後試撮蓋掉官方收盤）"""
+    """判斷新報價是否應覆蓋既有快取（嚴格保護真實成交價不被五檔/試撮覆蓋，並保護盤後官方收盤）"""
     if not candidate or float(candidate.get("Close", 0) or 0) <= 0:
         return False
     if not existing or float(existing.get("Close", 0) or 0) <= 0:
         return True
-    old_dt = str(existing.get("date", "")).strip()
-    new_dt = str(candidate.get("date", "")).strip()
-    if new_dt > old_dt:
-        return True
-    if new_dt < old_dt:
-        return False
-    if candidate.get("has_ref") and not existing.get("has_ref"):
-        return True
-    if existing.get("has_ref") and not candidate.get("has_ref"):
-        return False
-    old_src = str(existing.get("source", ""))
-    new_src = str(candidate.get("source", ""))
+    old_dt = _norm_date_str(existing.get("date"))
+    new_dt = _norm_date_str(candidate.get("date"))
+    if new_dt != old_dt:
+        return new_dt > old_dt
     if is_off_hours:
-        old_is_settled = old_src in ("官方日收盤", "MIS-成交") or old_src.startswith("Fugle")
-        new_is_settled = new_src in ("官方日收盤", "MIS-成交") or new_src.startswith("Fugle")
+        old_src = str(existing.get("source", "")).strip()
+        new_src = str(candidate.get("source", "")).strip()
+        old_is_settled = bool(
+            existing.get("is_real_trade", old_src in _REAL_TRADE_SOURCES)
+        )
+        new_is_settled = bool(
+            candidate.get("is_real_trade", new_src in _REAL_TRADE_SOURCES)
+        )
         if old_is_settled and not new_is_settled:
             return False
         if new_is_settled and not old_is_settled:
             return True
         if old_src == "官方日收盤" and new_src != "官方日收盤":
             return False
-    else:
-        confirmed_prefixes = ("MIS-成交", "MIS-指數參考", "Fugle")
-        trial_prefixes = ("MIS-五檔", "MIS-開盤")
-        old_is_confirmed = old_src.startswith(confirmed_prefixes)
-        new_is_confirmed = new_src.startswith(confirmed_prefixes)
-        old_is_trial = old_src.startswith(trial_prefixes)
-        new_is_trial = new_src.startswith(trial_prefixes)
-        if old_is_confirmed and new_is_trial:
-            return False
-        if new_is_confirmed and old_is_trial:
+        if new_src == "官方日收盤" and old_src != "官方日收盤":
             return True
-        if new_is_confirmed and not old_is_confirmed:
+        if candidate.get("has_ref") and not existing.get("has_ref"):
             return True
-        if old_is_confirmed and not new_is_confirmed:
+        if existing.get("has_ref") and not candidate.get("has_ref"):
             return False
-    old_tm = str(existing.get("time", "")).strip()
-    new_tm = str(candidate.get("time", "")).strip()
-    if new_tm > old_tm:
-        return True
-    return False
+        return str(candidate.get("time", "")).strip() > str(existing.get("time", "")).strip()
+    return _quote_rank(candidate) >= _quote_rank(existing)
 
 
 def fetch_twse_realtime_quotes_parallel(
@@ -2841,10 +2876,36 @@ def fetch_twse_realtime_quotes_parallel(
     index_only: bool = False,
     only_codes: tuple = (),
 ) -> dict:
-    """證交所／櫃買中心 MIS 即時報價（優先獨立抓取加權/櫃買 o00/0050 ＋ 支援 only_codes 精準補缺）"""
+    """證交所／櫃買中心 MIS 即時報價（每批 40 檔防限流＋缺漏自動暖 cookie 重試＋成交價保護不污染高低價）"""
+    batch_size = 40
     priority_channels = ["tse_t00.tw", "otc_o00.tw", "tse_0050.tw"]
     priority_set = set(priority_channels)
 
+    def _codes_to_channels(code_list: list) -> list:
+        chs = set()
+        for raw_c in code_list:
+            c = str(raw_c).strip()
+            if c == "^TWII":
+                chs.add("tse_t00.tw")
+            elif c == "^TWOII":
+                chs.add("otc_o00.tw")
+            elif c == "0050":
+                chs.add("tse_0050.tw")
+            else:
+                cc = strip_suffix(c)
+                if not cc:
+                    continue
+                t_sym = CODE_TO_TICKER.get(cc)
+                if t_sym and t_sym.endswith(".TW"):
+                    chs.add(f"tse_{cc}.tw")
+                elif t_sym and t_sym.endswith(".TWO"):
+                    chs.add(f"otc_{cc}.tw")
+                else:
+                    chs.add(f"tse_{cc}.tw")
+                    chs.add(f"otc_{cc}.tw")
+        return sorted(chs)
+
+    expected_keys = set()
     if only_codes and not index_only:
         req_core = []
         req_rest = set()
@@ -2852,14 +2913,18 @@ def fetch_twse_realtime_quotes_parallel(
             c = str(raw_c).strip()
             if c == "^TWII":
                 req_core.append("tse_t00.tw")
+                expected_keys.add("^TWII")
             elif c == "^TWOII":
                 req_core.append("otc_o00.tw")
+                expected_keys.add("^TWOII")
             elif c == "0050":
                 req_core.append("tse_0050.tw")
+                expected_keys.add("0050")
             else:
                 cc = strip_suffix(c)
                 if not cc:
                     continue
+                expected_keys.add(cc)
                 t_sym = CODE_TO_TICKER.get(cc)
                 if t_sym and t_sym.endswith(".TW"):
                     req_rest.add(f"tse_{cc}.tw")
@@ -2872,19 +2937,21 @@ def fetch_twse_realtime_quotes_parallel(
         if req_core:
             batches.append("|".join(dict.fromkeys(req_core)))
         rest = sorted(ch for ch in req_rest if ch not in set(req_core))
-        for i in range(0, len(rest), 70):
-            batches.append("|".join(rest[i : i + 70]))
+        for i in range(0, len(rest), batch_size):
+            batches.append("|".join(rest[i : i + batch_size]))
         if not batches:
             return {}
         need_core_check = bool(req_core)
     else:
         batches = ["|".join(priority_channels)]
+        expected_keys.update({"^TWII", "^TWOII", "0050"})
         if not index_only:
             channels = set()
             known_codes = {"0050"}
             for t in STOCK_UNIVERSE:
                 c = strip_suffix(t)
                 known_codes.add(c)
+                expected_keys.add(c)
                 if t.endswith(".TW"):
                     channels.add(f"tse_{c}.tw")
                 elif t.endswith(".TWO"):
@@ -2894,12 +2961,13 @@ def fetch_twse_realtime_quotes_parallel(
                 for raw_c in extra_codes_tuple:
                     c = strip_suffix(raw_c)
                     if c and c not in known_codes:
+                        expected_keys.add(c)
                         channels.add(f"tse_{c}.tw")
                         channels.add(f"otc_{c}.tw")
 
             rest = sorted(ch for ch in channels if ch not in priority_set)
-            for i in range(0, len(rest), 70):
-                batches.append("|".join(rest[i : i + 70]))
+            for i in range(0, len(rest), batch_size):
+                batches.append("|".join(rest[i : i + batch_size]))
         need_core_check = True
 
     headers = {
@@ -2926,32 +2994,45 @@ def fetch_twse_realtime_quotes_parallel(
             if not code or len(d_str) != 8:
                 continue
 
-            last_px = _p_px(msg.get("z"))
-            open_px = _p_px(msg.get("o"))
+            raw_z = _p_px(msg.get("z"))
+            raw_o = _p_px(msg.get("o"))
+            raw_h = _p_px(msg.get("h"))
+            raw_l = _p_px(msg.get("l"))
             raw_y = _p_px(msg.get("y"))
-            price_src = "MIS-成交"
+            has_open = raw_o is not None
+            is_real_trade = False
 
-            if last_px is None:
-                if code in ("t00", "o00"):
-                    last_px = open_px or raw_y
-                    price_src = "MIS-指數參考"
-                else:
-                    pz = _p_px(msg.get("pz"))
-                    bids = str(msg.get("b", "")).split("_")
-                    asks = str(msg.get("a", "")).split("_")
-                    b0 = _p_px(bids[0]) if bids else None
-                    a0 = _p_px(asks[0]) if asks else None
-                    last_px = pz or b0 or a0 or open_px or raw_y
-                    price_src = (
-                        "MIS-五檔/試撮" if (pz or b0 or a0) else "MIS-開盤/昨收"
-                    )
+            if raw_z is not None:
+                last_px = raw_z
+                price_src = "MIS-成交"
+                is_real_trade = True
+            elif code in ("t00", "o00"):
+                last_px = raw_o or raw_y
+                price_src = "MIS-指數參考"
+                is_real_trade = raw_o is not None
+            else:
+                pz = _p_px(msg.get("pz"))
+                bids = str(msg.get("b", "")).split("_")
+                asks = str(msg.get("a", "")).split("_")
+                b0 = _p_px(bids[0]) if bids else None
+                a0 = _p_px(asks[0]) if asks else None
+                last_px = pz or b0 or a0 or raw_o or raw_y
+                price_src = (
+                    "MIS-五檔/試撮" if (pz or b0 or a0) else "MIS-開盤/昨收"
+                )
+                is_real_trade = False
 
             if last_px is None:
                 continue
 
-            open_px = open_px or last_px
-            high_px = _p_px(msg.get("h")) or last_px
-            low_px = _p_px(msg.get("l")) or last_px
+            open_px = raw_o if raw_o is not None else last_px
+            if is_real_trade:
+                high_px = max(raw_h or last_px, last_px, open_px)
+                low_px = min(raw_l or last_px, last_px, open_px)
+            else:
+                # 盤中連續撮合暫無 z（僅五檔/試撮價）時，不得污染已成交之最高/最低價
+                high_px = raw_h if raw_h is not None else open_px
+                low_px = raw_l if raw_l is not None else open_px
             prev_y = raw_y or last_px
 
             try:
@@ -2973,11 +3054,13 @@ def fetch_twse_realtime_quotes_parallel(
                 "date": dt_fmt,
                 "time": str(msg.get("t", "")),
                 "Open": open_px,
-                "High": max(high_px, last_px, open_px),
-                "Low": min(low_px, last_px, open_px),
+                "High": high_px,
+                "Low": low_px,
                 "Close": last_px,
                 "Prev_Close": prev_y,
                 "has_ref": (raw_y is not None),
+                "has_open": has_open,
+                "is_real_trade": is_real_trade,
                 "Volume": vol_lots if code in ("t00", "o00") else vol_lots * 1000.0,
                 "source": price_src,
             }
@@ -2986,7 +3069,7 @@ def fetch_twse_realtime_quotes_parallel(
     def _query_one_batch(idx_and_batch: tuple, retry: bool = False) -> dict:
         b_idx, batch_str = idx_and_batch
         if b_idx > 0 and not retry:
-            time.sleep(0.12 * b_idx)
+            time.sleep(0.10 * min(b_idx, 5))
         sess = get_twse_session()
         ts_ms = int(time.time() * 1000)
         url = (
@@ -2994,18 +3077,20 @@ def fetch_twse_realtime_quotes_parallel(
             f"getStockInfo.jsp?ex_ch={batch_str}&json=1&delay=0&_={ts_ms}"
         )
         try:
-            resp = sess.get(url, headers=headers, timeout=5.0)
+            resp = sess.get(url, headers=headers, timeout=6.0 if retry else 5.0)
             if resp.status_code != 200:
                 return {}
             return _parse_msg_array(resp.json().get("msgArray", []))
         except Exception:
             return {}
 
-    live_map = {}
+    cookie_warmed = False
 
-    # 1) 核心標的獨立優先抓取，缺漏時先暖 cookie 再重試一次
-    core_map = _query_one_batch((0, batches[0]))
-    if need_core_check and not {"^TWII", "^TWOII", "0050"}.issubset(core_map.keys()):
+    def _warm_mis_cookie():
+        nonlocal cookie_warmed
+        if cookie_warmed:
+            return
+        cookie_warmed = True
         try:
             get_twse_session().get(
                 "https://mis.twse.com.tw/stock/fibest.jsp",
@@ -3014,21 +3099,45 @@ def fetch_twse_realtime_quotes_parallel(
             )
         except Exception:
             pass
+
+    live_map = {}
+
+    # 1) 第一批（核心標的優先，或 only_codes 首批）
+    core_map = _query_one_batch((0, batches[0]))
+    if need_core_check and not {"^TWII", "^TWOII", "0050"}.issubset(core_map.keys()):
+        _warm_mis_cookie()
         core_retry = _query_one_batch((0, batches[0]), retry=True)
         for k_r, v_r in core_retry.items():
             if _is_newer_or_better_quote(core_map.get(k_r), v_r):
                 core_map[k_r] = v_r
     live_map.update(core_map)
 
-    # 2) 其餘觀察池分批並行抓取（不覆蓋核心三標的）
+    # 2) 其餘觀察池分批並行抓取（每批 40 檔，執行緒隔離 Session）
     if len(batches) > 1:
         with concurrent.futures.ThreadPoolExecutor(max_workers=3) as executor:
             for partial_map in executor.map(
                 _query_one_batch, enumerate(batches[1:], start=1)
             ):
                 for k_p, v_p in partial_map.items():
-                    if k_p not in live_map:
+                    if _is_newer_or_better_quote(live_map.get(k_p), v_p):
                         live_map[k_p] = v_p
+
+    # 3) 第二波精準補抓：對任何連線逾時/限流導致缺漏的個股，自動暖 cookie 並重試一次
+    missing_retry_keys = sorted(k for k in expected_keys if k not in live_map)
+    if missing_retry_keys:
+        _warm_mis_cookie()
+        retry_chs = _codes_to_channels(missing_retry_keys)
+        retry_batches = [
+            "|".join(retry_chs[i : i + batch_size])
+            for i in range(0, len(retry_chs), batch_size)
+        ]
+        for r_idx, r_batch in enumerate(retry_batches):
+            if r_idx > 0:
+                time.sleep(0.15)
+            r_map = _query_one_batch((r_idx, r_batch), retry=True)
+            for k_r, v_r in r_map.items():
+                if _is_newer_or_better_quote(live_map.get(k_r), v_r):
+                    live_map[k_r] = v_r
 
     return live_map
 
@@ -3132,6 +3241,8 @@ def fetch_realtime_quotes_cached(
             for k_e, v_e in eod_map.items():
                 v_e_tagged = dict(v_e)
                 v_e_tagged.setdefault("source", "官方日收盤")
+                v_e_tagged.setdefault("is_real_trade", True)
+                v_e_tagged.setdefault("has_open", True)
                 if k_e not in live_map:
                     live_map[k_e] = v_e_tagged
                     filled_cnt += 1
@@ -3144,6 +3255,8 @@ def fetch_realtime_quotes_cached(
             if taiex_eod:
                 taiex_eod_tagged = dict(taiex_eod)
                 taiex_eod_tagged.setdefault("source", "官方日收盤")
+                taiex_eod_tagged.setdefault("is_real_trade", True)
+                taiex_eod_tagged.setdefault("has_open", True)
                 existing_twii = live_map.get("^TWII")
                 if (
                     not existing_twii
@@ -3160,6 +3273,8 @@ def fetch_realtime_quotes_cached(
             if tpex_eod:
                 tpex_eod_tagged = dict(tpex_eod)
                 tpex_eod_tagged.setdefault("source", "官方日收盤")
+                tpex_eod_tagged.setdefault("is_real_trade", True)
+                tpex_eod_tagged.setdefault("has_open", True)
                 existing_twoii = live_map.get("^TWOII")
                 if (
                     not existing_twoii
@@ -3296,7 +3411,7 @@ def compute_synthetic_otc_benchmark(
             "ma5": 100.0,
             "ma10": 100.0,
             "ma20": 100.0,
-            "bull": True,
+            "bull": False,  # 斷線或無有效上櫃樣本一律失效防禦，不可誤亮綠燈
         }
 
     syn_idx = np.mean(np.vstack(norm_series_list), axis=0)
@@ -3336,18 +3451,37 @@ def scan_stage2_vectorized(
     max_pos_amt: float,
     cash_avail: int,
     tw_only_defense: bool = False,
+    is_off_hours: bool = False,
 ) -> tuple:
-    """NumPy 2D 零拷貝極速向量化掃描五道濾網（連續日防除息誤扣 ＋ 1R 納入雙邊稅費緩衝）"""
+    """NumPy 2D 零拷貝極速向量化掃描五道濾網（盤中防舊價偷渡＋早盤均量保護＋缺開盤/試撮防呆＋覆蓋率統計）"""
+    empty_stats = {
+        "total": 0,
+        "synced_today": 0,
+        "live_today": 0,
+        "real_trade": 0,
+        "stale": 0,
+        "missing": 0,
+        "no_open": 0,
+        "min_time": "",
+        "max_time": "",
+        "median_time": "",
+    }
     n = len(vec["codes"])
     if n == 0:
-        return [], [], [], [], []
+        return [], [], [], [], [], empty_stats
 
     # 向下相容舊版快取 dict
-    if "close_tail" not in vec or "last_hist_date_str" not in vec or "is_otc" not in vec:
+    if (
+        "close_tail" not in vec
+        or "last_hist_date_str" not in vec
+        or "is_otc" not in vec
+        or "vol_tail" not in vec
+        or vec["vol_tail"].shape[1] < 21
+    ):
         vec = precompute_universe_snapshot_vectors(stock_hist_dict)
         n = len(vec["codes"])
         if n == 0:
-            return [], [], [], [], []
+            return [], [], [], [], [], empty_stats
 
     codes = vec["codes"]
     names = vec["names"]
@@ -3361,6 +3495,8 @@ def scan_stage2_vectorized(
 
     latest_dt_str = _norm_date_str(latest_dt_ts)
     prev_td_str = _norm_date_str(prev_trade_date) if prev_trade_date is not None else ""
+    # 盤中（含 13:35-14:35 盤後結算緩衝）強制對齊基準最新日 latest_dt_str，防止昨日舊價混入雷達
+    stale_cutoff_str = latest_dt_str if (not is_off_hours and latest_dt_str) else prev_td_str
 
     open_arr = np.copy(prev_c)
     high_arr = np.copy(prev_c)
@@ -3368,6 +3504,9 @@ def scan_stage2_vectorized(
     close_arr = np.copy(prev_c)
     vol_arr = np.zeros(n, dtype=np.float64)
     ref_prev_arr = np.copy(prev_c)
+    has_open_arr = np.ones(n, dtype=bool)
+    is_real_trade_arr = np.ones(n, dtype=bool)
+    exclude_arr = np.zeros(n, dtype=bool)
 
     ma5 = np.empty(n, dtype=np.float64)
     ma10 = np.empty(n, dtype=np.float64)
@@ -3381,6 +3520,11 @@ def scan_stage2_vectorized(
     stale_stocks = []
     vec_ex_div_notes = []
     gap_fill_stocks = []
+    live_today_cnt = 0
+    synced_today_cnt = 0
+    real_trade_cnt = 0
+    no_open_cnt = 0
+    live_today_times = []
 
     for i in range(n):
         c = codes[i]
@@ -3392,10 +3536,11 @@ def scan_stage2_vectorized(
 
         has_live = False
         q_dt_str = last_h_str
-        if q and float(q.get("Close", 0)) > 0:
+        if q and float(q.get("Close", 0) or 0) > 0:
             q_dt_str = _norm_date_str(q.get("date"))
-            if prev_td_str and q_dt_str < prev_td_str:
+            if stale_cutoff_str and q_dt_str < stale_cutoff_str:
                 stale_stocks.append(f"{c}{names[i]}")
+                exclude_arr[i] = True
                 ma5[i] = float(np.mean(c_hist[-5:]))
                 ma10[i] = float(np.mean(c_hist[-10:]))
                 ma20[i] = float(np.mean(c_hist[-20:]))
@@ -3406,17 +3551,39 @@ def scan_stage2_vectorized(
                 c20_ref = float(c_hist[-21])
                 roc20[i] = ((close_arr[i] - c20_ref) / c20_ref * 100.0) if c20_ref > 0 else 0.0
                 continue
+            if is_off_hours and latest_dt_str and q_dt_str < latest_dt_str:
+                # 盤後/休市若個股停在前一交易日，仍列為缺報價並排除，不假冒當日訊號
+                gap_fill_stocks.append(f"{c}{names[i]}")
+                exclude_arr[i] = True
             has_live = True
             open_arr[i] = float(q["Open"])
             high_arr[i] = float(q["High"])
             low_arr[i] = float(q["Low"])
             close_arr[i] = float(q["Close"])
             vol_arr[i] = float(q.get("Volume", 0.0))
-            if q.get("has_ref") and float(q.get("Prev_Close", 0)) > 0:
+            if q.get("has_ref") and float(q.get("Prev_Close", 0) or 0) > 0:
                 ref_prev_arr[i] = float(q["Prev_Close"])
+            q_src = str(q.get("source", "")).strip()
+            q_has_open = bool(q.get("has_open", True))
+            q_is_real = bool(q.get("is_real_trade", q_src in _REAL_TRADE_SOURCES))
+            has_open_arr[i] = q_has_open
+            is_real_trade_arr[i] = q_is_real
+            if (not latest_dt_str) or q_dt_str == latest_dt_str:
+                live_today_cnt += 1
+                synced_today_cnt += 1
+                if q_is_real:
+                    real_trade_cnt += 1
+                if not q_has_open:
+                    no_open_cnt += 1
+                q_tm = str(q.get("time", "")).strip()
+                if re.match(r"^\d{2}:\d{2}:\d{2}$", q_tm):
+                    live_today_times.append(q_tm)
         else:
-            if last_h_str < latest_dt_str:
-                gap_fill_stocks.append(c)
+            if latest_dt_str and last_h_str < latest_dt_str:
+                gap_fill_stocks.append(f"{c}{names[i]}")
+                exclude_arr[i] = True
+            else:
+                synced_today_cnt += 1
 
         is_new_bar = has_live and (q_dt_str > last_h_str)
         gap_v = 0.0
@@ -3425,7 +3592,7 @@ def scan_stage2_vectorized(
             and prev_td_str
             and last_h_str == prev_td_str
             and q.get("has_ref")
-            and float(q.get("Prev_Close", 0)) > 0
+            and float(q.get("Prev_Close", 0) or 0) > 0
         ):
             diff = prev_c[i] - ref_prev_arr[i]
             if prev_c[i] > 0 and diff > 0.05 and (diff / prev_c[i]) >= 0.005:
@@ -3446,7 +3613,13 @@ def scan_stage2_vectorized(
             ma20_5d_ago[i] = float(np.mean(c_win[-24:-4]))
             ma60[i] = (float(np.sum(c_win[-59:])) + cp) / 60.0
             low_5d[i] = min(float(np.min(l_win)), low_arr[i])
-            avg_vol20[i] = (float(np.sum(v_hist[-19:])) + vol_arr[i]) / 20.0
+            incl_today_vol20 = (float(np.sum(v_hist[-19:])) + vol_arr[i]) / 20.0
+            if is_off_hours:
+                avg_vol20[i] = incl_today_vol20
+            else:
+                # 盤中不讓當日未收盤部分成交量拉低 20 日均量門檻，但放量突破即時納入
+                prev_vol20 = float(np.mean(v_hist[-20:]))
+                avg_vol20[i] = max(prev_vol20, incl_today_vol20)
             c20_ref = float(c_win[-20])
             roc20[i] = ((cp - c20_ref) / c20_ref * 100.0) if c20_ref > 0 else 0.0
         else:
@@ -3458,9 +3631,22 @@ def scan_stage2_vectorized(
                 ma60[i] = (float(np.sum(c_hist[-60:-1])) + cp) / 60.0
                 low_5d[i] = min(float(np.min(l_hist[-5:])), low_arr[i])
                 if vol_arr[i] > 0:
-                    avg_vol20[i] = (float(np.sum(v_hist[-20:-1])) + vol_arr[i]) / 20.0
+                    incl_today_vol20 = (float(np.sum(v_hist[-20:-1])) + vol_arr[i]) / 20.0
+                    if is_off_hours:
+                        avg_vol20[i] = incl_today_vol20
+                    else:
+                        prev_vol20 = (
+                            float(np.mean(v_hist[-21:-1]))
+                            if len(v_hist) >= 21
+                            else float(np.mean(v_hist[-20:]))
+                        )
+                        avg_vol20[i] = max(prev_vol20, incl_today_vol20)
                 else:
-                    avg_vol20[i] = float(np.mean(v_hist[-20:]))
+                    avg_vol20[i] = (
+                        float(np.mean(v_hist[-21:-1]))
+                        if (not is_off_hours and len(v_hist) >= 21)
+                        else float(np.mean(v_hist[-20:]))
+                    )
             else:
                 ma5[i] = float(np.mean(c_hist[-5:]))
                 ma10[i] = float(np.mean(c_hist[-10:]))
@@ -3481,7 +3667,8 @@ def scan_stage2_vectorized(
     bias_60 = np.where(ma60 > 0, (close_arr - ma60) / ma60, 999.0)
 
     cond_trend = (
-        (avg_vol20 >= CONFIG["min_avg_vol_shares"])
+        (~exclude_arr)
+        & (avg_vol20 >= CONFIG["min_avg_vol_shares"])
         & (close_arr > ma5)
         & (close_arr > ma10)
         & (close_arr > ma20)
@@ -3496,8 +3683,8 @@ def scan_stage2_vectorized(
     aligned_stop = align_tw_tick_array(raw_stop, mode="floor")
     stop_dist = np.where(close_arr > 0, (close_arr - aligned_stop) / close_arr, 0.0)
 
-    is_black_k = close_arr < open_arr
-    cond_black_k = is_black_k & (chg_pct < 9.5) & (chg_pct > -9.5)
+    is_black_k = (close_arr < open_arr) & has_open_arr
+    cond_black_k = is_black_k & is_real_trade_arr & (chg_pct < 9.5) & (chg_pct > -9.5)
     cond_stop_ok = (stop_dist >= CONFIG["min_stop_pct"]) & (
         stop_dist <= CONFIG["max_stop_pct"]
     )
@@ -3506,7 +3693,6 @@ def scan_stage2_vectorized(
     cond_watch = cond_trend & (~cond_pass)
 
     passed_entries, watch_entries = [], []
-    stale_set = set(stale_stocks)
     held_sec_set = set(held_sectors)
     kw_lower = kw_filter.lower()
 
@@ -3514,8 +3700,6 @@ def scan_stage2_vectorized(
         c = codes[i]
         nm = names[i]
         sec = sectors[i]
-        if f"{c}{nm}" in stale_set:
-            continue
         if kw_lower and (kw_lower not in c.lower() and kw_lower not in nm.lower()):
             continue
         if sec_filter != "全部族群" and sec != sec_filter:
@@ -3540,13 +3724,16 @@ def scan_stage2_vectorized(
             sug_shares -= 1
         buy_info = calc_buy_detail(c_px, sug_shares)
 
-        k_desc = classify_kline(
-            float(open_arr[i]),
-            float(high_arr[i]),
-            float(low_arr[i]),
-            c_px,
-            float(ref_prev_arr[i]),
-        )
+        if not bool(has_open_arr[i]):
+            k_desc = "缺開盤價(待確認)"
+        else:
+            k_desc = classify_kline(
+                float(open_arr[i]),
+                float(high_arr[i]),
+                float(low_arr[i]),
+                c_px,
+                float(ref_prev_arr[i]),
+            )
         chg_v = float(chg_pct[i])
         s_dist = float(stop_dist[i])
         roc20_v = float(roc20[i])
@@ -3576,7 +3763,11 @@ def scan_stage2_vectorized(
             ))
         elif cond_watch[i]:
             reasons = []
-            if chg_v >= 9.5:
+            if not bool(is_real_trade_arr[i]):
+                reasons.append("僅試撮/五檔報價(待成交確認)")
+            if not bool(has_open_arr[i]):
+                reasons.append("缺開盤價(待確認K線)")
+            elif chg_v >= 9.5:
                 reasons.append("漲停鎖死(禁追)")
             elif chg_v <= -9.5:
                 reasons.append("跌停鎖死")
@@ -3617,8 +3808,21 @@ def scan_stage2_vectorized(
 
     passed_rows = [item[2] for item in sorted(passed_entries, key=lambda x: (x[0], x[1]))]
     watch_rows = [item[2] for item in sorted(watch_entries, key=lambda x: (x[0], x[1]))]
+    live_today_times.sort()
+    fresh_stats = {
+        "total": n,
+        "synced_today": synced_today_cnt,
+        "live_today": live_today_cnt,
+        "real_trade": real_trade_cnt,
+        "stale": len(stale_stocks),
+        "missing": len(gap_fill_stocks),
+        "no_open": no_open_cnt,
+        "min_time": live_today_times[0] if live_today_times else "",
+        "max_time": live_today_times[-1] if live_today_times else "",
+        "median_time": live_today_times[len(live_today_times) // 2] if live_today_times else "",
+    }
 
-    return passed_rows, watch_rows, stale_stocks, vec_ex_div_notes, gap_fill_stocks
+    return passed_rows, watch_rows, stale_stocks, vec_ex_div_notes, gap_fill_stocks, fresh_stats
 
 ### ==========================================================
 ### 6. 套用專業 CSS 與側邊欄控制面板（獨立於自動輪詢外防止中斷）
@@ -3650,10 +3854,16 @@ if not fugle_api_key:
     )
 sidebar_fugle_status_box = st.sidebar.empty()
 
+_tw_now_ui = datetime.datetime.now(TW_TZ)
+_default_auto_refresh = (
+    (_tw_now_ui.weekday() < 5)
+    and (900 <= (_tw_now_ui.hour * 100 + _tw_now_ui.minute) <= 1335)
+)
 auto_refresh_10s = st.sidebar.toggle(
     "🔄 盤中自動刷新（每 10 秒）",
-    value=False,
-    help="自動更新行情看板、主流個股選股雷達與庫存移動停利決策總表，不干擾搜尋輸入與下方庫存帳本編輯。",
+    value=_default_auto_refresh,
+    key="auto_refresh_10s_toggle",
+    help="平日 09:00–13:35 預設自動開啟；盤後與假日預設關閉。僅局部更新看板、雷達與庫存監控，不干擾搜尋輸入與帳本編輯。",
 )
 enable_rebound_0050 = st.sidebar.toggle(
     "🟢 紅燈破底翻 0050 搶反彈提示（選配）",
@@ -3847,6 +4057,9 @@ def render_live_monitoring_fragment(
             "Close": float(last_tx["Close"]),
             "Prev_Close": float(prev_tx["Close"]),
             "has_ref": True,
+            "has_open": True,
+            "is_real_trade": True,
+            "source": "歷史收盤備援",
             "Volume": float(last_tx.get("Volume", 0.0)),
         }
 
@@ -4111,12 +4324,16 @@ def render_live_monitoring_fragment(
             sec_str = "、".join(auto_held_sectors)
             st.warning(f"🔒 已持倉自動排除：{sec_str}")
 
+    _tw_now_frag = datetime.datetime.now(TW_TZ)
+    _hhmm_frag = _tw_now_frag.hour * 100 + _tw_now_frag.minute
+    _is_off_hours_frag = (_tw_now_frag.weekday() >= 5) or (_hhmm_frag < 900) or (_hhmm_frag > 1435)
     (
         passed_rows,
         watch_rows,
         stale_stocks,
         vec_ex_div_notes,
         gap_fill_stocks,
+        fresh_stats,
     ) = scan_stage2_vectorized(
         vec=universe_vectors,
         stock_hist_dict=stock_hist_dict,
@@ -4131,6 +4348,7 @@ def render_live_monitoring_fragment(
         max_pos_amt=max_pos_amt,
         cash_avail=cash_avail,
         tw_only_defense=tw_only_defense,
+        is_off_hours=_is_off_hours_frag,
     )
     ex_div_notes.extend(vec_ex_div_notes)
 
@@ -4191,10 +4409,13 @@ def render_live_monitoring_fragment(
             "請依實際配息金額人工核對是否需要調整！"
         )
 
-    if len(gap_fill_stocks) >= 5:
-        st.info(
-            f"ℹ️ 偵測到 {len(gap_fill_stocks)} 檔個股歷史基期落後一個交易日已自動平盤補齊，"
-            "建議點擊左側「🗄️ 重載 200 檔歷史日線基期」以確保 5 日低點完全精準。"
+    if gap_fill_stocks:
+        st.warning(
+            f"🛡️ 偵測到 {len(gap_fill_stocks)} 檔個股尚未同步至基準交易日 {latest_dt}"
+            f"（已排除於雷達與觀察池外，避免舊價誤導）："
+            f"{', '.join(gap_fill_stocks[:12])}"
+            + (" ..." if len(gap_fill_stocks) > 12 else "")
+            + "。若持續未補齊，請點擊「⚡ 立即刷新報價」或左側「🗄️ 重載 200 檔歷史日線基期」。"
         )
 
     # ==============================================================
@@ -4487,6 +4708,18 @@ def render_live_monitoring_fragment(
     _e50_info = f"{_e50_px} {_e50_q.get('date', '-')} {_e50_q.get('time', '-')}（{_e50_q.get('source', '歷史備援')}）"
     st.caption(
         f"🔎 核心報價核對｜加權：{_tw_info}｜櫃買：{_otc_info}｜0050：{_e50_info}"
+    )
+    _tm_win = (
+        f"{fresh_stats['min_time']} ~ {fresh_stats['max_time']}（中位 {fresh_stats['median_time']}）"
+        if fresh_stats.get("max_time")
+        else "-"
+    )
+    st.caption(
+        f"📡 個股覆蓋率（基準 {latest_dt}）："
+        f"同步當日 {fresh_stats['synced_today']}/{fresh_stats['total']} 檔"
+        f"（即時命中 {fresh_stats['live_today']}｜真實成交 {fresh_stats['real_trade']}）"
+        f"｜撮合時間窗：{_tm_win}"
+        f"｜逾期隔離 {fresh_stats['stale']}｜缺報價 {fresh_stats['missing']}｜缺開盤 {fresh_stats['no_open']}"
     )
 
     render_stage_header(
