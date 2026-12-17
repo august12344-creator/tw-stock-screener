@@ -4938,7 +4938,7 @@ def render_live_monitoring_fragment(
 
     if locked_stp > 0:
             init_stp = round_tw_tick(locked_stp, mode="floor")
-        else:
+    else:
             _, init_stp = compute_initial_stop_for_holding(
                 raw_code,
                 buy_p,
