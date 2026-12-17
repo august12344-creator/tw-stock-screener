@@ -4962,8 +4962,8 @@ def render_live_monitoring_fragment(
                         float(after_entry_df["High"].max()),
                         float(after_entry_df["Close"].max()),
                         )
-                    except Exception:
-                        pass
+                except Exception:
+                    pass
 
         rps = buy_p - init_stp
         max_r = (peak_p - buy_p) / rps if rps > 0 else 0.0
