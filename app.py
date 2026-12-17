@@ -4827,7 +4827,7 @@ def render_live_monitoring_fragment(
         exact_be = calc_exact_breakeven(raw_code, buy_p, shares)
         disp_name = resolve_stock_name(raw_code, live_map)
 
-    if raw_code == "0050" and not etf_df.empty:
+    if  raw_code == "0050" and not etf_df.empty:
         s_det = calc_sell_detail("0050", curr_c, shares)
         # 含稅損益兩平價（若上方已有變數 be_price 可直接使用；此處沿用函式自動對齊）
         be_price = calc_exact_breakeven("0050", avg_cost, shares)
