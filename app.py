@@ -4832,7 +4832,7 @@ def render_live_monitoring_fragment(
             curr_c = float(etf_last["Close"])
             ma20_e = float(etf_last["MA20"]) if pd.notna(etf_last.get("MA20")) else curr_c
             if locked_stp > 0:
-            low_e = locked_stp
+                low_e = locked_stp
             else:
                 prev_lows_e = etf_df["Low"].iloc[-6:-1] if len(etf_df) >= 6 else etf_df["Low"]
                 raw_low_e = float(prev_lows_e.min()) if prev_lows_e.notna().any() else curr_c
