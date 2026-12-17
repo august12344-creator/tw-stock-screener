@@ -4953,17 +4953,17 @@ def render_live_monitoring_fragment(
         # 修正進場當日最高價前視偏差：僅採計「進場日之後」的歷史日線最高價，進場當日僅以買進價與最新價評估
             peak_p = max(buy_p, curr_c)
             if entry_dt_str:
-try:
-            entry_ts = pd.to_datetime(entry_dt_str)
-            after_entry_df = sdf.loc[sdf.index > entry_ts]
-            if not after_entry_df.empty:
-            peak_p = max(
-            peak_p,
-            float(after_entry_df["High"].max()),
-            float(after_entry_df["Close"].max()),
-            )
-            except Exception:
-                pass
+                try:
+                    entry_ts = pd.to_datetime(entry_dt_str)
+                    after_entry_df = sdf.loc[sdf.index > entry_ts]
+                    if not after_entry_df.empty:
+                    peak_p = max(
+                    peak_p,
+                    float(after_entry_df["High"].max()),
+                    float(after_entry_df["Close"].max()),
+                    )
+                    except Exception:
+                        pass
 
         rps = buy_p - init_stp
         max_r = (peak_p - buy_p) / rps if rps > 0 else 0.0
