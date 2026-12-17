@@ -5015,21 +5015,21 @@ def render_live_monitoring_fragment(
                         f"13:15 嚴守停損 {init_stp:.2f} 元（達 +1R 自動上移保本）"
                     )
 
-        exit_results.append(
-            {
-                "代號": raw_code,
-                "名稱": s_name,
-                "進場日期": entry_dt_str or "-",
-                "持有股數": shares,
-                "買進均價": round(buy_p, 2),
-                "最新成交價": round(curr_c, 2),
-                "稅後未實現損益": f"{net_pnl:+,} ({net_roi:+.2f}%)",
-                "鎖定初始停損": init_stp,
-                "含稅損益兩平價": be_price,
-                "目前有效防守價": eff_defense,
-                "尾盤決策指令(13:15)": action,
-            }
-        )
+    exit_results.append(
+        {
+            "代號": raw_code,
+            "名稱": s_name,
+            "進場日期": entry_dt_str or "-",
+            "持有股數": shares,
+            "買進均價": round(buy_p, 2),
+            "最新成交價": round(curr_c, 2),
+            "稅後未實現損益": f"{net_pnl:+,} ({net_roi:+.2f}%)",
+            "鎖定初始停損": init_stp,
+            "含稅損益兩平價": be_price,
+            "目前有效防守價": eff_defense,
+            "尾盤決策指令(13:15)": action,
+        }
+    )
 
     if exit_results:
         df_exit = pd.DataFrame(exit_results)
