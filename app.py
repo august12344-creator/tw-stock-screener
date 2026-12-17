@@ -4827,65 +4827,65 @@ def render_live_monitoring_fragment(
         exact_be = calc_exact_breakeven(raw_code, buy_p, shares)
         disp_name = resolve_stock_name(raw_code, live_map)
 
-        if raw_code == "0050" and not etf_df.empty:
-            s_det = calc_sell_detail("0050", curr_c, shares)
-            # 含稅損益兩平價（若上方已有變數 be_price 可直接使用；此處沿用函式自動對齊）
-            be_price = calc_exact_breakeven("0050", avg_cost, shares)
+    if raw_code == "0050" and not etf_df.empty:
+        s_det = calc_sell_detail("0050", curr_c, shares)
+        # 含稅損益兩平價（若上方已有變數 be_price 可直接使用；此處沿用函式自動對齊）
+        be_price = calc_exact_breakeven("0050", avg_cost, shares)
 
-            # 計算目前含稅報酬率與 1R 風險單位
-            buy_cost = calc_buy_detail(avg_cost, shares)["total_cost"]
-            net_pnl = s_det["net_proceeds"] - buy_cost
-            roi_pct = (net_pnl / buy_cost * 100.0) if buy_cost > 0 else 0.0
+        # 計算目前含稅報酬率與 1R 風險單位
+        buy_cost = calc_buy_detail(avg_cost, shares)["total_cost"]
+        net_pnl = s_det["net_proceeds"] - buy_cost
+        roi_pct = (net_pnl / buy_cost * 100.0) if buy_cost > 0 else 0.0
 
-            # 1R 定義：買進均價到鎖定初始停損的每股價差 + 雙邊稅費緩衝
-            one_r_unit = max(
-                0.01, (avg_cost - low_e) + avg_cost * CONFIG["tax_fee_buffer"]
-            )
-            r_mult = (curr_c - avg_cost) / one_r_unit
-
-            # 防守價邏輯：達 +1R 或含稅報酬達 +4.0% 時，自動上移至含稅損益兩平價（否則守初始停損）
-            if r_mult >= 1.0 or roi_pct >= 4.0:
-                eff_0050 = max(low_e, be_price)
-                reason_tag = (
-                    f"已達保本條件 (R={r_mult:+.2f}R / 報酬={roi_pct:+.2f}%)，防守上移至含稅兩平"
-                )
-            else:
-                eff_0050 = low_e
-                reason_tag = (
-                    f"尚未達 +1R/+4% (R={r_mult:+.2f}R / 報酬={roi_pct:+.2f}%)，續守初始停損"
-                )
-
-            if curr_c < eff_0050:
-                action = f"🚨 跌破 0050 防守線（{eff_0050:.2f}）：13:15 全數賣出 {shares} 股"
-            else:
-                action = (
-                    f"🟢 0050 續抱：有效防守 {eff_0050:.2f} 元（{reason_tag}）"
-                )
-                shown_be = exact_be
-
-            exit_results.append(
-                {
-                    "代號": "0050",
-                    "名稱": disp_name,
-                    "進場日期": entry_dt_str or "-",
-                    "持有股數": shares,
-                    "買進均價": round(buy_p, 2),
-                    "最新成交價": round(curr_c, 2),
-                    "稅後未實現損益": f"{net_pnl:+,} ({net_roi:+.2f}%)",
-                    "鎖定初始停損": low_e,
-                    "含稅損益兩平價": shown_be,
-                    "目前有效防守價": eff_0050,
-                    "尾盤決策指令(13:15)": action,
-                }
-            )
-            continue
-
-        t_guess_ex = CODE_TO_TICKER.get(raw_code)
-        matched_t = t_guess_ex if (t_guess_ex and t_guess_ex in held_stock_dfs) else next(
-            (t for t in held_stock_dfs if strip_suffix(t) == raw_code),
-            None,
+        # 1R 定義：買進均價到鎖定初始停損的每股價差 + 雙邊稅費緩衝
+        one_r_unit = max(
+            0.01, (avg_cost - low_e) + avg_cost * CONFIG["tax_fee_buffer"]
         )
-        if matched_t is None:
+        r_mult = (curr_c - avg_cost) / one_r_unit
+
+        # 防守價邏輯：達 +1R 或含稅報酬達 +4.0% 時，自動上移至含稅損益兩平價（否則守初始停損）
+        if r_mult >= 1.0 or roi_pct >= 4.0:
+            eff_0050 = max(low_e, be_price)
+            reason_tag = (
+                f"已達保本條件 (R={r_mult:+.2f}R / 報酬={roi_pct:+.2f}%)，防守上移至含稅兩平"
+            )
+        else:
+            eff_0050 = low_e
+            reason_tag = (
+                f"尚未達 +1R/+4% (R={r_mult:+.2f}R / 報酬={roi_pct:+.2f}%)，續守初始停損"
+            )
+
+        if curr_c < eff_0050:
+            action = f"🚨 跌破 0050 防守線（{eff_0050:.2f}）：13:15 全數賣出 {shares} 股"
+        else:
+            action = (
+                f"🟢 0050 續抱：有效防守 {eff_0050:.2f} 元（{reason_tag}）"
+            )
+            shown_be = exact_be
+
+        exit_results.append(
+            {
+                "代號": "0050",
+                "名稱": disp_name,
+                "進場日期": entry_dt_str or "-",
+                "持有股數": shares,
+                "買進均價": round(buy_p, 2),
+                "最新成交價": round(curr_c, 2),
+                "稅後未實現損益": f"{net_pnl:+,} ({net_roi:+.2f}%)",
+                "鎖定初始停損": low_e,
+                "含稅損益兩平價": shown_be,
+                "目前有效防守價": eff_0050,
+                "尾盤決策指令(13:15)": action,
+            }
+        )
+        continue
+
+    t_guess_ex = CODE_TO_TICKER.get(raw_code)
+    matched_t = t_guess_ex if (t_guess_ex and t_guess_ex in held_stock_dfs) else next(
+        (t for t in held_stock_dfs if strip_suffix(t) == raw_code),
+        None,
+    )
+    if matched_t is None:
             fb_stop = round_tw_tick(
                 locked_stp if locked_stp > 0 else buy_p * 0.95,
                 mode="floor",
