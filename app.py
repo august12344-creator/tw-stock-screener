@@ -970,29 +970,11 @@ if "base_cash_widget" not in st.session_state:
 
 
 ### ==========================================================
-### 5. 極致效能雙引擎：分批防限流磁碟快取 (4hr) ＋ 富果混合補缺即時行情
+### 5. 純證交所／櫃買雙軌即時引擎：磁碟快取 (4hr) ＋ 快慢軌 MIS 排程
 ### ==========================================================
 _TWSE_THREAD_LOCAL = threading.local()
-_FUGLE_THREAD_LOCAL = threading.local()
-
-
-def _default_fugle_status() -> dict:
-    return {
-        "code": 200,
-        "msg": "OK",
-        "fugle_hits": 0,
-        "twse_patched": 0,
-        "missing_count": 0,
-    }
-
-
-def get_fugle_api_key() -> str:
-    try:
-        if "FUGLE_API_KEY" in st.secrets:
-            return str(st.secrets["FUGLE_API_KEY"]).strip()
-    except Exception:
-        pass
-    return os.environ.get("FUGLE_API_KEY", "").strip()
+_MIS_COOKIE_LOCK = threading.Lock()
+_MIS_COOKIE_STATE = {"cookies": {}, "ts": 0.0}
 
 
 def get_twse_session() -> requests.Session:
@@ -1001,25 +983,43 @@ def get_twse_session() -> requests.Session:
         sess = requests.Session()
         sess.verify = False  # 證交所／櫃買官網專用關閉憑證驗證，避免 SSLError 靜默失敗
         retries = Retry(
-            total=2,
-            backoff_factor=0.25,
+            total=1,
+            backoff_factor=0.15,
             status_forcelist=[500, 502, 503, 504],
+            allowed_methods=("GET",),
         )
-        adapter = HTTPAdapter(pool_connections=10, pool_maxsize=10, max_retries=retries)
+        adapter = HTTPAdapter(pool_connections=8, pool_maxsize=8, max_retries=retries)
         sess.mount("https://", adapter)
         sess.mount("http://", adapter)
         _TWSE_THREAD_LOCAL.session = sess
     return sess
 
 
-def get_fugle_session() -> requests.Session:
-    sess = getattr(_FUGLE_THREAD_LOCAL, "session", None)
-    if sess is None:
-        sess = requests.Session()
-        adapter = HTTPAdapter(pool_connections=6, pool_maxsize=6)
-        sess.mount("https://", adapter)
-        _FUGLE_THREAD_LOCAL.session = sess
-    return sess
+def _get_cached_mis_cookies(headers: dict, force_refresh: bool = False) -> dict:
+    """執行緒安全 MIS Cookie 預熱快取（有效 TTL 900s，失敗冷卻 60s）"""
+    now_m = time.monotonic()
+    with _MIS_COOKIE_LOCK:
+        cached_ck = _MIS_COOKIE_STATE["cookies"]
+        ttl_s = 900.0 if cached_ck else 60.0
+        if (
+            (not force_refresh)
+            and _MIS_COOKIE_STATE["ts"] > 0
+            and (now_m - _MIS_COOKIE_STATE["ts"]) < ttl_s
+        ):
+            return dict(cached_ck)
+        try:
+            resp = get_twse_session().get(
+                "https://mis.twse.com.tw/stock/fibest.jsp",
+                headers=headers,
+                timeout=3.5,
+            )
+            ck = resp.cookies.get_dict() if resp.status_code == 200 else {}
+        except Exception:
+            ck = {}
+        if ck:
+            _MIS_COOKIE_STATE["cookies"] = dict(ck)
+        _MIS_COOKIE_STATE["ts"] = time.monotonic()
+        return dict(_MIS_COOKIE_STATE["cookies"])
 
 
 def _parse_num(val):
@@ -1499,7 +1499,7 @@ def compute_initial_stop_for_holding(
 
 
 def precompute_universe_snapshot_vectors(stock_hist_dict: dict) -> dict:
-    """預計算 200 檔歷史基期與 2D NumPy 尾端矩陣（供盤中每 10 秒零拷貝極速向量化掃描）"""
+    """預計算 200 檔歷史基期與 2D NumPy 尾端矩陣（供盤中雙軌極速向量化掃描）"""
     codes, tickers, names, sectors, is_otc_list = [], [], [], [], []
     prev_close, ma5_sum4, ma10_sum9, ma20_sum19, ma60_sum59 = [], [], [], [], []
     ma20_5d_ago, vol_sum19, low_4d, close_20d_ago = [], [], [], []
@@ -2231,34 +2231,6 @@ def fetch_historical_base_data():
                 taiex_base = clean_df(tk_hist)
             except Exception:
                 pass
-        if len(taiex_base) < 60 and get_fugle_api_key():
-            try:
-                f_url = (
-                    "https://api.fugle.tw/marketdata/v1.0/stock/historical/candles/IX0001"
-                    f"?from={start_dt}&to={end_dt}&fields=open,high,low,close,volume"
-                )
-                f_resp = get_fugle_session().get(
-                    f_url,
-                    headers={"X-API-KEY": get_fugle_api_key()},
-                    timeout=8.0,
-                )
-                if f_resp.status_code == 200:
-                    candles = f_resp.json().get("data", [])
-                    if candles:
-                        f_df = pd.DataFrame(candles).rename(
-                            columns={
-                                "date": "Date",
-                                "open": "Open",
-                                "high": "High",
-                                "low": "Low",
-                                "close": "Close",
-                                "volume": "Volume",
-                            }
-                        )
-                        f_df["Date"] = pd.to_datetime(f_df["Date"])
-                        taiex_base = clean_df(f_df.set_index("Date"))
-            except Exception:
-                pass
 
     # 櫃買指數（TPEx Index）歷史日線基期
     if len(otc_tpex) >= 60:
@@ -2278,34 +2250,6 @@ def fetch_historical_base_data():
                     start=start_dt, end=end_dt, auto_adjust=True
                 )
                 otc_base = clean_df(otc_tk)
-            except Exception:
-                pass
-        if len(otc_base) < 60 and get_fugle_api_key():
-            try:
-                f_url_o = (
-                    "https://api.fugle.tw/marketdata/v1.0/stock/historical/candles/IX0043"
-                    f"?from={start_dt}&to={end_dt}&fields=open,high,low,close,volume"
-                )
-                f_resp_o = get_fugle_session().get(
-                    f_url_o,
-                    headers={"X-API-KEY": get_fugle_api_key()},
-                    timeout=8.0,
-                )
-                if f_resp_o.status_code == 200:
-                    candles_o = f_resp_o.json().get("data", [])
-                    if candles_o:
-                        f_df_o = pd.DataFrame(candles_o).rename(
-                            columns={
-                                "date": "Date",
-                                "open": "Open",
-                                "high": "High",
-                                "low": "Low",
-                                "close": "Close",
-                                "volume": "Volume",
-                            }
-                        )
-                        f_df_o["Date"] = pd.to_datetime(f_df_o["Date"])
-                        otc_base = clean_df(f_df_o.set_index("Date"))
             except Exception:
                 pass
 
@@ -2584,237 +2528,8 @@ def fetch_taifex_txf_front_month() -> dict:
     return _fetch_taifex_txf_active_cached() if is_txf_live else _fetch_taifex_txf_offhours_cached()
 
 
-def _fetch_fugle_single_index(
-    api_key: str,
-    sess: requests.Session,
-    fallback_dt: str,
-    fallback_tm: str,
-    symbol: str = "IX0001",
-    k_code: str = "^TWII",
-    default_name: str = "發行量加權股價指數",
-) -> dict:
-    """當主快照未包含指數代碼時，改用單點輕量端點補抓加權(IX0001)或櫃買(IX0043)"""
-    url = f"https://api.fugle.tw/marketdata/v1.0/stock/intraday/quote/{symbol}"
-    headers = {"X-API-KEY": api_key, "Accept": "application/json"}
-    try:
-        resp = sess.get(url, headers=headers, timeout=5.0)
-        if resp.status_code != 200:
-            return {}
-        item = resp.json()
-        raw_cp = _parse_num(item.get("closePrice"))
-        is_real_trade = raw_cp is not None
-        raw_c = (
-            raw_cp
-            or _parse_num(item.get("lastPrice"))
-            or _parse_num(item.get("previousClose"))
-            or _parse_num(item.get("referencePrice"))
-        )
-        if raw_c is None or raw_c <= 0:
-            return {}
-        close_px = float(raw_c)
-        raw_o = _parse_num(item.get("openPrice"))
-        raw_h = _parse_num(item.get("highPrice"))
-        raw_l = _parse_num(item.get("lowPrice"))
-        has_open = raw_o is not None
-        open_px = raw_o if raw_o is not None else close_px
-        if is_real_trade:
-            high_px = max(raw_h or close_px, close_px, open_px)
-            low_px = min(raw_l or close_px, close_px, open_px)
-        else:
-            high_px = raw_h if raw_h is not None else open_px
-            low_px = raw_l if raw_l is not None else open_px
-        raw_prev = _parse_num(item.get("previousClose")) or _parse_num(item.get("referencePrice"))
-        prev_y = float(raw_prev) if (raw_prev is not None and raw_prev > 0) else close_px
-        dt_fmt = str(item.get("date") or fallback_dt).strip()
-        return {
-            k_code: {
-                "name": str(item.get("name") or default_name).strip(),
-                "date": dt_fmt,
-                "time": fallback_tm,
-                "Open": open_px,
-                "High": high_px,
-                "Low": low_px,
-                "Close": close_px,
-                "Prev_Close": prev_y,
-                "has_ref": (raw_prev is not None and raw_prev > 0),
-                "has_open": has_open,
-                "is_real_trade": is_real_trade,
-                "Volume": float(
-                    item.get("total", {}).get("tradeVolume")
-                    or item.get("tradeVolume")
-                    or 0.0
-                ),
-                "source": "Fugle-指數",
-            }
-        }
-    except Exception:
-        return {}
-
-
-def fetch_fugle_realtime_quotes(api_key: str, target_codes: set) -> tuple:
-    """富果 Fugle MarketData v1.0 全市場快照（無全域競態回傳 status ＋ 支援微秒/毫秒/秒時間戳）"""
-    status_info = _default_fugle_status()
-    if not api_key:
-        return {}, status_info
-
-    headers = {
-        "X-API-KEY": api_key,
-        "Accept": "application/json",
-    }
-    endpoints = [
-        (0, "https://api.fugle.tw/marketdata/v1.0/stock/snapshot/quotes/TSE"),
-        (1, "https://api.fugle.tw/marketdata/v1.0/stock/snapshot/quotes/OTC"),
-    ]
-
-    tw_now = datetime.datetime.now(TW_TZ)
-    fallback_dt = tw_now.strftime("%Y-%m-%d")
-    fallback_tm = tw_now.strftime("%H:%M:%S")
-    sess = get_fugle_session()
-    last_err_code = 200
-
-    def _query_fugle_endpoint(idx_and_url: tuple) -> dict:
-        nonlocal last_err_code
-        idx, url = idx_and_url
-        if idx > 0:
-            time.sleep(0.18 * idx)
-
-        part = {}
-        for attempt in range(2):
-            try:
-                resp = sess.get(url, headers=headers, timeout=8.0)
-                if resp.status_code == 429:
-                    last_err_code = 429
-                    time.sleep(0.5 * (attempt + 1))
-                    continue
-                if resp.status_code != 200:
-                    last_err_code = resp.status_code
-                    return part
-
-                payload = resp.json()
-                dt_fmt = str(payload.get("date") or fallback_dt).strip()
-
-                for item in payload.get("data", []):
-                    sym = str(item.get("symbol", "")).strip()
-                    if sym == "IX0001":
-                        k_code = "^TWII"
-                    elif sym == "IX0043":
-                        k_code = "^TWOII"
-                    elif sym in target_codes:
-                        k_code = sym
-                    else:
-                        continue
-
-                    raw_c = _parse_num(item.get("closePrice"))
-                    is_trial_only = False
-                    if raw_c is None:
-                        raw_c = _parse_num(item.get("lastPrice"))
-                        is_trial_only = True
-                    if raw_c is None:
-                        raw_c = _parse_num(item.get("previousClose")) or _parse_num(
-                            item.get("referencePrice")
-                        )
-                        is_trial_only = True
-                    if raw_c is None:
-                        continue
-
-                    close_px = float(raw_c)
-                    is_real_trade = not is_trial_only
-                    raw_o = _parse_num(item.get("openPrice"))
-                    raw_h = _parse_num(item.get("highPrice"))
-                    raw_l = _parse_num(item.get("lowPrice"))
-                    has_open = raw_o is not None
-                    open_px = raw_o if raw_o is not None else close_px
-                    if is_real_trade:
-                        high_px = max(raw_h or close_px, close_px, open_px)
-                        low_px = min(raw_l or close_px, close_px, open_px)
-                    else:
-                        high_px = raw_h if raw_h is not None else open_px
-                        low_px = raw_l if raw_l is not None else open_px
-
-                    raw_prev = _parse_num(item.get("previousClose")) or _parse_num(
-                        item.get("referencePrice")
-                    )
-                    raw_chg = _parse_signed_change(item.get("change"))
-                    if raw_prev is not None and raw_prev > 0:
-                        prev_y = float(raw_prev)
-                        has_ref = True
-                    elif is_real_trade and raw_chg is not None:
-                        prev_y = round(close_px - float(raw_chg), 4)
-                        has_ref = True
-                    else:
-                        prev_y = close_px
-                        has_ref = False
-
-                    vol_raw = float(item.get("tradeVolume") or 0.0)
-                    vol_val = vol_raw if sym in ("IX0001", "IX0043") else vol_raw * 1000.0
-
-                    tick_tm = fallback_tm
-                    lu = item.get("lastUpdated")
-                    if isinstance(lu, (int, float)):
-                        if lu > 1e14:
-                            lu_sec = lu / 1_000_000
-                        elif lu > 1e11:
-                            lu_sec = lu / 1_000
-                        elif lu > 1e9:
-                            lu_sec = lu
-                        else:
-                            lu_sec = None
-                        if lu_sec is not None:
-                            lu_dt = datetime.datetime.fromtimestamp(lu_sec, tz=TW_TZ)
-                            tick_tm = lu_dt.strftime("%H:%M:%S")
-                            dt_fmt = lu_dt.strftime("%Y-%m-%d")
-
-                    part[k_code] = {
-                        "name": str(item.get("name", "")).strip(),
-                        "date": dt_fmt,
-                        "time": tick_tm,
-                        "Open": open_px,
-                        "High": high_px,
-                        "Low": low_px,
-                        "Close": close_px,
-                        "Prev_Close": prev_y,
-                        "has_ref": has_ref,
-                        "has_open": has_open,
-                        "is_real_trade": is_real_trade,
-                        "Volume": vol_val,
-                        "source": "Fugle-快照",
-                    }
-                return part
-            except Exception:
-                last_err_code = 408
-                if attempt == 0:
-                    time.sleep(0.35)
-        return part
-
-    live_map = {}
-    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
-        for partial in ex.map(_query_fugle_endpoint, endpoints):
-            live_map.update(partial)
-
-    if "^TWII" not in live_map:
-        live_map.update(
-            _fetch_fugle_single_index(
-                api_key, sess, fallback_dt, fallback_tm, "IX0001", "^TWII", "發行量加權股價指數"
-            )
-        )
-    if "^TWOII" not in live_map:
-        live_map.update(
-            _fetch_fugle_single_index(
-                api_key, sess, fallback_dt, fallback_tm, "IX0043", "^TWOII", "櫃買指數"
-            )
-        )
-
-    status_info["code"] = last_err_code
-    status_info["msg"] = "OK" if last_err_code == 200 else f"HTTP {last_err_code}"
-    status_info["fugle_hits"] = len(live_map)
-    status_info["missing_count"] = len(target_codes - set(live_map.keys()))
-    return live_map, status_info
-
-
 _REAL_TRADE_SOURCES = {
     "MIS-成交",
-    "Fugle-快照",
-    "Fugle-指數",
     "官方日收盤",
     "MIS-指數參考",
 }
@@ -2871,12 +2586,37 @@ def _is_newer_or_better_quote(
     return _quote_rank(candidate) >= _quote_rank(existing)
 
 
+def _get_tw_market_clock() -> tuple:
+    """回傳台灣時區目前時間與盤前試撮 / 盤後休市閘門狀態"""
+    tw_now = datetime.datetime.now(TW_TZ)
+    wd = tw_now.weekday()
+    hhmm = tw_now.hour * 100 + tw_now.minute
+    is_pre_open = (wd < 5) and (830 <= hhmm < 900)
+    is_off_hours = (wd >= 5) or (hhmm < 900) or (hhmm > 1435)
+    return tw_now, is_pre_open, is_off_hours
+
+
+def _run_taifex_with_timeout(timeout_s: float = 4.0) -> tuple:
+    """獨立執行緒抓取期交所台指期近月（不阻塞 shutdown，嚴格 4 秒逾時保護）"""
+    t0 = time.perf_counter()
+    ex_txf = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    fut_txf = ex_txf.submit(fetch_taifex_txf_front_month)
+    try:
+        txf_info = fut_txf.result(timeout=timeout_s)
+    except Exception:
+        txf_info = {}
+    finally:
+        ex_txf.shutdown(wait=False, cancel_futures=True)
+    return txf_info, round(time.perf_counter() - t0, 3)
+
+
 def fetch_twse_realtime_quotes_parallel(
     extra_codes_tuple: tuple = (),
     index_only: bool = False,
     only_codes: tuple = (),
+    track_diag: dict | None = None,
 ) -> dict:
-    """證交所／櫃買中心 MIS 即時報價（每批 40 檔防限流＋缺漏自動暖 cookie 重試＋成交價保護不污染高低價）"""
+    """證交所／櫃買中心 MIS 即時報價（預熱 Cookie＋全批並行無阻塞＋only_codes 合併單批＋缺漏強制重試）"""
     batch_size = 40
     priority_channels = ["tse_t00.tw", "otc_o00.tw", "tse_0050.tw"]
     priority_set = set(priority_channels)
@@ -2933,15 +2673,18 @@ def fetch_twse_realtime_quotes_parallel(
                 else:
                     req_rest.add(f"tse_{cc}.tw")
                     req_rest.add(f"otc_{cc}.tw")
-        batches = []
-        if req_core:
-            batches.append("|".join(dict.fromkeys(req_core)))
-        rest = sorted(ch for ch in req_rest if ch not in set(req_core))
-        for i in range(0, len(rest), batch_size):
-            batches.append("|".join(rest[i : i + batch_size]))
+        ordered_core = list(dict.fromkeys(req_core))
+        ordered_rest = sorted(ch for ch in req_rest if ch not in set(ordered_core))
+        # 快軌核心＋庫存合併為單一清單切批，總頻道數 <= 40 時只需 1 個 HTTP 請求
+        combined_chs = ordered_core + ordered_rest
+        batches = [
+            "|".join(combined_chs[i : i + batch_size])
+            for i in range(0, len(combined_chs), batch_size)
+        ]
         if not batches:
+            if track_diag is not None:
+                track_diag.update({"reqs": 0, "retried": 0, "hits": 0})
             return {}
-        need_core_check = bool(req_core)
     else:
         batches = ["|".join(priority_channels)]
         expected_keys.update({"^TWII", "^TWOII", "0050"})
@@ -2968,12 +2711,12 @@ def fetch_twse_realtime_quotes_parallel(
             rest = sorted(ch for ch in channels if ch not in priority_set)
             for i in range(0, len(rest), batch_size):
                 batches.append("|".join(rest[i : i + batch_size]))
-        need_core_check = True
 
     headers = {
         "User-Agent": "Mozilla/5.0",
         "Referer": "https://mis.twse.com.tw/",
     }
+    base_cookies = _get_cached_mis_cookies(headers, force_refresh=False)
 
     def _p_px(val):
         try:
@@ -3066,10 +2809,14 @@ def fetch_twse_realtime_quotes_parallel(
             }
         return out
 
-    def _query_one_batch(idx_and_batch: tuple, retry: bool = False) -> dict:
+    def _query_one_batch(
+        idx_and_batch: tuple,
+        retry: bool = False,
+        cookies: dict | None = None,
+    ) -> dict:
         b_idx, batch_str = idx_and_batch
         if b_idx > 0 and not retry:
-            time.sleep(0.10 * min(b_idx, 5))
+            time.sleep(0.05 * min(b_idx, 4))
         sess = get_twse_session()
         ts_ms = int(time.time() * 1000)
         url = (
@@ -3077,248 +2824,304 @@ def fetch_twse_realtime_quotes_parallel(
             f"getStockInfo.jsp?ex_ch={batch_str}&json=1&delay=0&_={ts_ms}"
         )
         try:
-            resp = sess.get(url, headers=headers, timeout=6.0 if retry else 5.0)
+            resp = sess.get(
+                url,
+                headers=headers,
+                cookies=cookies or base_cookies,
+                timeout=5.5 if retry else 4.5,
+            )
             if resp.status_code != 200:
                 return {}
             return _parse_msg_array(resp.json().get("msgArray", []))
         except Exception:
             return {}
 
-    cookie_warmed = False
-
-    def _warm_mis_cookie():
-        nonlocal cookie_warmed
-        if cookie_warmed:
-            return
-        cookie_warmed = True
-        try:
-            get_twse_session().get(
-                "https://mis.twse.com.tw/stock/fibest.jsp",
-                headers=headers,
-                timeout=4.0,
-            )
-        except Exception:
-            pass
-
     live_map = {}
+    req_count = len(batches)
+    retried_count = 0
 
-    # 1) 第一批（核心標的優先，或 only_codes 首批）
-    core_map = _query_one_batch((0, batches[0]))
-    if need_core_check and not {"^TWII", "^TWOII", "0050"}.issubset(core_map.keys()):
-        _warm_mis_cookie()
-        core_retry = _query_one_batch((0, batches[0]), retry=True)
-        for k_r, v_r in core_retry.items():
-            if _is_newer_or_better_quote(core_map.get(k_r), v_r):
-                core_map[k_r] = v_r
-    live_map.update(core_map)
-
-    # 2) 其餘觀察池分批並行抓取（每批 40 檔，執行緒隔離 Session）
-    if len(batches) > 1:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as executor:
+    # 1) 第一波全批次並行抓取（取消核心批次阻塞重試，降低慢軌總耗時）
+    if len(batches) == 1:
+        live_map.update(_query_one_batch((0, batches[0]), retry=False, cookies=base_cookies))
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(batches))) as executor:
             for partial_map in executor.map(
-                _query_one_batch, enumerate(batches[1:], start=1)
+                lambda ib: _query_one_batch(ib, retry=False, cookies=base_cookies),
+                enumerate(batches),
             ):
                 for k_p, v_p in partial_map.items():
                     if _is_newer_or_better_quote(live_map.get(k_p), v_p):
                         live_map[k_p] = v_p
 
-    # 3) 第二波精準補抓：對任何連線逾時/限流導致缺漏的個股，自動暖 cookie 並重試一次
+    # 2) 第二波精準補抓：對任何缺漏標的強制刷新快取 Cookie 並只重試缺漏批次
     missing_retry_keys = sorted(k for k in expected_keys if k not in live_map)
     if missing_retry_keys:
-        _warm_mis_cookie()
+        refreshed_cookies = _get_cached_mis_cookies(headers, force_refresh=True)
         retry_chs = _codes_to_channels(missing_retry_keys)
         retry_batches = [
             "|".join(retry_chs[i : i + batch_size])
             for i in range(0, len(retry_chs), batch_size)
         ]
-        for r_idx, r_batch in enumerate(retry_batches):
-            if r_idx > 0:
-                time.sleep(0.15)
-            r_map = _query_one_batch((r_idx, r_batch), retry=True)
+        retried_count = len(retry_batches)
+        req_count += retried_count
+        if len(retry_batches) == 1:
+            r_map = _query_one_batch((0, retry_batches[0]), retry=True, cookies=refreshed_cookies)
             for k_r, v_r in r_map.items():
                 if _is_newer_or_better_quote(live_map.get(k_r), v_r):
                     live_map[k_r] = v_r
+        else:
+            with concurrent.futures.ThreadPoolExecutor(
+                max_workers=min(2, len(retry_batches))
+            ) as executor:
+                for r_map in executor.map(
+                    lambda ib: _query_one_batch(ib, retry=True, cookies=refreshed_cookies),
+                    enumerate(retry_batches),
+                ):
+                    for k_r, v_r in r_map.items():
+                        if _is_newer_or_better_quote(live_map.get(k_r), v_r):
+                            live_map[k_r] = v_r
 
+    if track_diag is not None:
+        track_diag.update(
+            {
+                "reqs": req_count,
+                "retried": retried_count,
+                "hits": len(live_map),
+            }
+        )
     return live_map
 
 
 @st.cache_data(ttl=5, show_spinner=False)
-def fetch_realtime_quotes_cached(
-    extra_codes_tuple: tuple = (),
-    fugle_key: str = "",
-    prefer_fugle: bool = False,
-):
-    """Fugle 混合補缺 ＋ 證交所 MIS（only_codes 單檔補缺）＋ 官方日收盤 ＋ 期交所台指期四重備援引擎"""
+def fetch_core_fast_cached(core_codes_tuple: tuple = ()):
+    """快軌引擎（TTL 5 秒）：僅抓加權、櫃買、0050 與持倉股，並並行更新台指期近月（含 4 秒逾時保護）"""
+    t_total = time.perf_counter()
+    tw_now, is_pre_open, is_off_hours = _get_tw_market_clock()
+    tw_now_str = tw_now.strftime("%Y-%m-%d %H:%M:%S")
+    cleaned_core = [strip_suffix(c) for c in core_codes_tuple if c]
+    only_codes = tuple(dict.fromkeys(["^TWII", "^TWOII", "0050"] + cleaned_core))
+
+    fast_map = {}
+    raw_diag = {"reqs": 0, "retried": 0, "hits": 0}
+    mis_s = 0.0
+
+    ex_txf = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    t_txf = time.perf_counter()
+    fut_txf = ex_txf.submit(fetch_taifex_txf_front_month)
+
+    if not is_off_hours:
+        t_mis = time.perf_counter()
+        fast_map = fetch_twse_realtime_quotes_parallel(
+            only_codes=only_codes,
+            track_diag=raw_diag,
+        )
+        mis_s = round(time.perf_counter() - t_mis, 3)
+
+    try:
+        txf_info = fut_txf.result(timeout=4.0)
+    except Exception:
+        txf_info = {}
+    finally:
+        ex_txf.shutdown(wait=False, cancel_futures=True)
+    txf_s = round(time.perf_counter() - t_txf, 3)
+    total_s = round(time.perf_counter() - t_total, 3)
+
+    print(
+        f"[DUAL-TRACK][FAST] {tw_now_str} | off_hours={is_off_hours} | "
+        f"targets={len(only_codes)} | hits={len(fast_map)} | reqs={raw_diag['reqs']} | "
+        f"retry={raw_diag['retried']} | mis={mis_s:.3f}s | txf={txf_s:.3f}s | total={total_s:.3f}s"
+    )
+    fast_diag = {
+        "track": "fast",
+        "ts": tw_now_str,
+        "mis_s": mis_s,
+        "txf_s": txf_s,
+        "total_s": total_s,
+        "reqs": raw_diag["reqs"],
+        "retried": raw_diag["retried"],
+        "hits": len(fast_map),
+        "targets": len(only_codes),
+    }
+    return fast_map, tw_now_str, is_pre_open, is_off_hours, txf_info, fast_diag
+
+
+def _fetch_universe_slow_impl(extra_codes_tuple: tuple = ()):
+    """慢軌引擎核心：盤中掃描全池 200+ 檔；盤後沿用官方日收盤快取且僅在 0050 缺失或落後時核對 MIS"""
+    t_total = time.perf_counter()
     target_codes = (
         {"0050"}
         | {strip_suffix(t) for t in STOCK_UNIVERSE}
         | {strip_suffix(c) for c in extra_codes_tuple if c}
     )
+    tw_now, is_pre_open, is_off_hours = _get_tw_market_clock()
+    tw_now_str = tw_now.strftime("%Y-%m-%d %H:%M:%S")
 
-    tw_now = datetime.datetime.now(TW_TZ)
-    wd = tw_now.weekday()
-    hhmm = tw_now.hour * 100 + tw_now.minute
-    # 時間閘門：09:00 正式開盤前（含 08:30~08:59 盤前模擬試撮）嚴格鎖定前一交易日收盤基準
-    is_pre_open = (wd < 5) and (830 <= hhmm < 900)
-    is_off_hours = (wd >= 5) or (hhmm < 900) or (hhmm > 1435)
-    fugle_status = _default_fugle_status()
+    live_map = {}
+    quote_source = "證交所盤後／官方日收盤"
+    raw_diag = {"reqs": 0, "retried": 0, "hits": 0}
+    mis_s = 0.0
+    eod_s = 0.0
+    mis_core_checked = False
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex_txf:
-        fut_txf = ex_txf.submit(fetch_taifex_txf_front_month)
+    if not is_off_hours:
+        t_mis = time.perf_counter()
+        live_map = fetch_twse_realtime_quotes_parallel(
+            extra_codes_tuple=extra_codes_tuple,
+            track_diag=raw_diag,
+        )
+        mis_s = round(time.perf_counter() - t_mis, 3)
+        if live_map:
+            quote_source = "證交所／櫃買雙軌即時"
 
-        live_map = {}
-        quote_source = "證交所盤後／官方日收盤"
+    still_missing = target_codes - set(live_map.keys())
+    # 盤中若即時報價已涵蓋半數以上，跳過全市場收盤快照下載以節省延遲
+    if still_missing and (is_off_hours or len(live_map) < int(len(target_codes) * 0.5)):
+        t_eod = time.perf_counter()
+        eod_map = fetch_official_eod_snapshot(tuple(sorted(target_codes)))
+        eod_s += time.perf_counter() - t_eod
+        filled_cnt = 0
+        for k_e, v_e in eod_map.items():
+            v_e_tagged = dict(v_e)
+            v_e_tagged.setdefault("source", "官方日收盤")
+            v_e_tagged.setdefault("is_real_trade", True)
+            v_e_tagged.setdefault("has_open", True)
+            if k_e not in live_map:
+                live_map[k_e] = v_e_tagged
+                filled_cnt += 1
+        if filled_cnt > 0 and quote_source == "證交所盤後／官方日收盤":
+            quote_source = "證交所／櫃買官方日收盤"
 
-        if prefer_fugle and fugle_key and (not is_pre_open):
-            live_map, fugle_status = fetch_fugle_realtime_quotes(fugle_key, target_codes)
-            if live_map:
-                quote_source = "富果 Fugle 即時專線"
-                missing_stocks = sorted(list(target_codes - set(live_map.keys())))
-                missing_core_keys = [
-                    k for k in ("^TWII", "^TWOII", "0050") if k not in live_map
-                ]
-
-                if missing_core_keys and not missing_stocks:
-                    twse_idx = fetch_twse_realtime_quotes_parallel(
-                        only_codes=tuple(missing_core_keys)
-                    )
-                    patched = 0
-                    for k_c in missing_core_keys:
-                        if k_c in twse_idx and _is_newer_or_better_quote(
-                            live_map.get(k_c), twse_idx[k_c], is_off_hours=is_off_hours
-                        ):
-                            live_map[k_c] = twse_idx[k_c]
-                            patched += 1
-                    if patched > 0:
-                        fugle_status["twse_patched"] = patched
-                        quote_source = "富果＋證交所核心補齊"
-                elif missing_stocks:
-                    patch_targets = tuple(dict.fromkeys(missing_stocks + missing_core_keys))
-                    twse_patch = fetch_twse_realtime_quotes_parallel(
-                        only_codes=patch_targets
-                    )
-                    patched = 0
-                    for k_p, v_p in twse_patch.items():
-                        if _is_newer_or_better_quote(
-                            live_map.get(k_p), v_p, is_off_hours=is_off_hours
-                        ):
-                            live_map[k_p] = v_p
-                            patched += 1
-                    if patched > 0:
-                        fugle_status["twse_patched"] = patched
-                        quote_source = f"富果＋證交所補齊({patched}檔)"
-
-        if not live_map and not is_off_hours:
-            live_map = fetch_twse_realtime_quotes_parallel(extra_codes_tuple)
-            if live_map:
-                quote_source = "證交所／櫃買即時"
-
-        missing_after_mis = target_codes - set(live_map.keys())
-        if (
-            (missing_after_mis or "^TWII" not in live_map or "^TWOII" not in live_map)
-            and fugle_key
-            and (not prefer_fugle)
-            and (not is_pre_open)
-        ):
-            fugle_map, fugle_status = fetch_fugle_realtime_quotes(fugle_key, target_codes)
-            for k_f, v_f in fugle_map.items():
-                if _is_newer_or_better_quote(
-                    live_map.get(k_f), v_f, is_off_hours=is_off_hours
-                ):
-                    live_map[k_f] = v_f
-            if fugle_map:
-                quote_source = (
-                    "富果盤後快照"
-                    if is_off_hours
-                    else "證交所＋富果備援補齊"
+    final_missing = target_codes - set(live_map.keys())
+    if is_off_hours:
+        t_eod_idx = time.perf_counter()
+        taiex_eod = _fetch_twse_taiex_eod_official()
+        if taiex_eod:
+            taiex_eod_tagged = dict(taiex_eod)
+            taiex_eod_tagged.setdefault("source", "官方日收盤")
+            taiex_eod_tagged.setdefault("is_real_trade", True)
+            taiex_eod_tagged.setdefault("has_open", True)
+            existing_twii = live_map.get("^TWII")
+            if (
+                not existing_twii
+                or not existing_twii.get("has_ref")
+                or taiex_eod_tagged["date"] > existing_twii.get("date", "")
+                or (
+                    taiex_eod_tagged["date"] == existing_twii.get("date", "")
+                    and taiex_eod_tagged.get("has_ref")
                 )
+            ):
+                live_map["^TWII"] = taiex_eod_tagged
 
-        still_missing = target_codes - set(live_map.keys())
-        # 盤中若即時報價已涵蓋半數以上，跳過全市場收盤快照下載以節省延遲
-        if still_missing and (is_off_hours or len(live_map) < int(len(target_codes) * 0.5)):
-            eod_map = fetch_official_eod_snapshot(tuple(sorted(target_codes)))
-            filled_cnt = 0
-            for k_e, v_e in eod_map.items():
-                v_e_tagged = dict(v_e)
-                v_e_tagged.setdefault("source", "官方日收盤")
-                v_e_tagged.setdefault("is_real_trade", True)
-                v_e_tagged.setdefault("has_open", True)
-                if k_e not in live_map:
-                    live_map[k_e] = v_e_tagged
-                    filled_cnt += 1
-            if filled_cnt > 0 and quote_source == "證交所盤後／官方日收盤":
-                quote_source = "證交所／櫃買官方日收盤"
-
-        final_missing = target_codes - set(live_map.keys())
-        if is_off_hours:
-            taiex_eod = _fetch_twse_taiex_eod_official()
-            if taiex_eod:
-                taiex_eod_tagged = dict(taiex_eod)
-                taiex_eod_tagged.setdefault("source", "官方日收盤")
-                taiex_eod_tagged.setdefault("is_real_trade", True)
-                taiex_eod_tagged.setdefault("has_open", True)
-                existing_twii = live_map.get("^TWII")
-                if (
-                    not existing_twii
-                    or not existing_twii.get("has_ref")
-                    or taiex_eod_tagged["date"] > existing_twii.get("date", "")
-                    or (
-                        taiex_eod_tagged["date"] == existing_twii.get("date", "")
-                        and taiex_eod_tagged.get("has_ref")
-                    )
-                ):
-                    live_map["^TWII"] = taiex_eod_tagged
-
-            tpex_eod = _fetch_tpex_index_eod_official()
-            if tpex_eod:
-                tpex_eod_tagged = dict(tpex_eod)
-                tpex_eod_tagged.setdefault("source", "官方日收盤")
-                tpex_eod_tagged.setdefault("is_real_trade", True)
-                tpex_eod_tagged.setdefault("has_open", True)
-                existing_twoii = live_map.get("^TWOII")
-                if (
-                    not existing_twoii
-                    or not existing_twoii.get("has_ref")
-                    or tpex_eod_tagged["date"] > existing_twoii.get("date", "")
-                    or (
-                        tpex_eod_tagged["date"] == existing_twoii.get("date", "")
-                        and tpex_eod_tagged.get("has_ref")
-                    )
-                ):
-                    live_map["^TWOII"] = tpex_eod_tagged
-
-        need_core_backup = any(k not in live_map for k in ("^TWII", "^TWOII", "0050"))
-        if is_off_hours and (not is_pre_open) and (final_missing or need_core_backup):
-            if final_missing:
-                mis_backup = fetch_twse_realtime_quotes_parallel(
-                    only_codes=tuple(sorted(final_missing)) + ("^TWII", "^TWOII", "0050")
+        tpex_eod = _fetch_tpex_index_eod_official()
+        if tpex_eod:
+            tpex_eod_tagged = dict(tpex_eod)
+            tpex_eod_tagged.setdefault("source", "官方日收盤")
+            tpex_eod_tagged.setdefault("is_real_trade", True)
+            tpex_eod_tagged.setdefault("has_open", True)
+            existing_twoii = live_map.get("^TWOII")
+            if (
+                not existing_twoii
+                or not existing_twoii.get("has_ref")
+                or tpex_eod_tagged["date"] > existing_twoii.get("date", "")
+                or (
+                    tpex_eod_tagged["date"] == existing_twoii.get("date", "")
+                    and tpex_eod_tagged.get("has_ref")
                 )
-            else:
-                mis_backup = fetch_twse_realtime_quotes_parallel(index_only=True)
-            for k_m, v_m in mis_backup.items():
+            ):
+                live_map["^TWOII"] = tpex_eod_tagged
+        eod_s += time.perf_counter() - t_eod_idx
+
+    need_core_backup = any(k not in live_map for k in ("^TWII", "^TWOII", "0050"))
+    e50_dt = _norm_date_str(live_map.get("0050", {}).get("date"))
+    twii_dt = _norm_date_str(live_map.get("^TWII", {}).get("date"))
+    need_0050_lag_check = (not e50_dt) or (bool(twii_dt) and e50_dt < twii_dt)
+
+    if is_off_hours and (not is_pre_open) and (final_missing or need_core_backup or need_0050_lag_check):
+        mis_core_checked = True
+        t_mis_b = time.perf_counter()
+        if final_missing:
+            patch_codes = tuple(dict.fromkeys(sorted(final_missing) + ["^TWII", "^TWOII", "0050"]))
+            mis_backup = fetch_twse_realtime_quotes_parallel(
+                only_codes=patch_codes,
+                track_diag=raw_diag,
+            )
+        else:
+            mis_backup = fetch_twse_realtime_quotes_parallel(
+                only_codes=("^TWII", "^TWOII", "0050"),
+                track_diag=raw_diag,
+            )
+        mis_s += time.perf_counter() - t_mis_b
+        for k_m, v_m in mis_backup.items():
+            if (
+                final_missing
+                or need_core_backup
+                or k_m == "0050"
+                or _norm_date_str(v_m.get("date")) > _norm_date_str(live_map.get(k_m, {}).get("date"))
+            ):
                 if _is_newer_or_better_quote(
                     live_map.get(k_m), v_m, is_off_hours=True
                 ):
                     live_map[k_m] = v_m
-        elif is_off_hours and (not is_pre_open):
-            # 盤後輕量核對核心頻道，避免 eod_map 快取落後一日鎖死 0050
-            mis_core = fetch_twse_realtime_quotes_parallel(index_only=True)
-            for k_m, v_m in mis_core.items():
-                if k_m == "0050" or str(v_m.get("date", "")) > str(
-                    live_map.get(k_m, {}).get("date", "")
-                ):
-                    if _is_newer_or_better_quote(
-                        live_map.get(k_m), v_m, is_off_hours=True
-                    ):
-                        live_map[k_m] = v_m
 
-        txf_info = fut_txf.result()
+    eod_s = round(eod_s, 3)
+    mis_s = round(mis_s, 3)
+    total_s = round(time.perf_counter() - t_total, 3)
 
     if is_pre_open:
         quote_source = "盤前試撮時段（鎖定前一交易日收盤基準）"
-    tw_now_str = tw_now.strftime("%Y-%m-%d %H:%M:%S")
-    live_ok = len(live_map) > 0 and not is_off_hours
-    return live_map, tw_now_str, quote_source, live_ok, is_pre_open, txf_info, fugle_status
+    elif is_off_hours and live_map:
+        quote_source = "證交所／櫃買官方日收盤"
+
+    print(
+        f"[DUAL-TRACK][SLOW] {tw_now_str} | off_hours={is_off_hours} | "
+        f"hits={len(live_map)}/{len(target_codes)} | reqs={raw_diag['reqs']} | "
+        f"retry={raw_diag['retried']} | mis={mis_s:.3f}s | eod={eod_s:.3f}s | "
+        f"mis_core_chk={mis_core_checked} | total={total_s:.3f}s"
+    )
+    slow_diag = {
+        "track": "slow",
+        "ts": tw_now_str,
+        "mis_s": mis_s,
+        "eod_s": eod_s,
+        "total_s": total_s,
+        "reqs": raw_diag["reqs"],
+        "retried": raw_diag["retried"],
+        "hits": len(live_map),
+        "targets": len(target_codes),
+        "mis_core_checked": mis_core_checked,
+    }
+    return live_map, tw_now_str, quote_source, is_pre_open, is_off_hours, slow_diag
+
+
+@st.cache_data(ttl=30, show_spinner=False)
+def _fetch_universe_slow_30s(extra_codes_tuple: tuple = ()):
+    return _fetch_universe_slow_impl(extra_codes_tuple)
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def _fetch_universe_slow_60s(extra_codes_tuple: tuple = ()):
+    return _fetch_universe_slow_impl(extra_codes_tuple)
+
+
+@st.cache_data(ttl=120, show_spinner=False)
+def _fetch_universe_slow_120s(extra_codes_tuple: tuple = ()):
+    return _fetch_universe_slow_impl(extra_codes_tuple)
+
+
+def fetch_universe_slow_cached(extra_codes_tuple: tuple = (), ttl_sec: int = 60):
+    """依側邊欄設定週期（30 / 60 / 120 秒）調度慢軌全池掃描快取"""
+    if ttl_sec <= 30:
+        return _fetch_universe_slow_30s(extra_codes_tuple)
+    if ttl_sec >= 120:
+        return _fetch_universe_slow_120s(extra_codes_tuple)
+    return _fetch_universe_slow_60s(extra_codes_tuple)
+
+
+def _clear_slow_quote_caches():
+    _fetch_universe_slow_30s.clear()
+    _fetch_universe_slow_60s.clear()
+    _fetch_universe_slow_120s.clear()
+
 
 def compute_synthetic_otc_benchmark(
     stock_hist_dict: dict,
@@ -3836,23 +3639,25 @@ if not st.session_state.get("_data_load_ok", True):
     )
 if st.session_state.get("_data_path_notice"):
     st.warning(st.session_state["_data_path_notice"])
-fugle_api_key = get_fugle_api_key()
-
-st.sidebar.markdown("### ⚡ 即時行情引擎控制")
-prefer_fugle_mode = st.sidebar.toggle(
-    "🚀 優先使用富果 Fugle 即時專線",
-    value=bool(fugle_api_key),
-    disabled=(not bool(fugle_api_key)),
-    help=(
-        "開啟後直接透過富果 API 抓取 200 檔全市場快照，並自動由證交所 MIS 補齊任何缺漏標的；"
-        "若未設定 FUGLE_API_KEY 則自動使用證交所即時／官方收盤報價。"
-    ),
+st.sidebar.markdown("### ⚡ 純證交所／櫃買雙軌行情控制")
+st.sidebar.caption(
+    "快軌 MIS 快取 5 秒盯加權、櫃買、0050 與持倉；慢軌依下方週期掃描全池觀察名單。"
 )
-if not fugle_api_key:
-    st.sidebar.caption(
-        "💡 尚未偵測到 Secrets 中的 FUGLE_API_KEY，目前以證交所即時與官方收盤為主。"
-    )
-sidebar_fugle_status_box = st.sidebar.empty()
+ui_refresh_sec = st.sidebar.selectbox(
+    "⚡ 盤中核心刷新週期（秒）",
+    options=[5, 10],
+    index=1,
+    key="ui_refresh_sec_sel",
+    help="控制 @st.fragment 自動重繪間隔（預設 10 秒）；快軌資料快取固定 TTL 5 秒。",
+)
+slow_track_ttl = st.sidebar.selectbox(
+    "🐢 全池慢軌掃描週期（秒）",
+    options=[30, 60, 120],
+    index=1,
+    key="slow_track_ttl_sel",
+    help="控制 200 檔觀察池完整掃描之快取 TTL（預設 60 秒），大幅減少 MIS 請求量。",
+)
+sidebar_perf_box = st.sidebar.empty()
 
 _tw_now_ui = datetime.datetime.now(TW_TZ)
 _default_auto_refresh = (
@@ -3860,7 +3665,7 @@ _default_auto_refresh = (
     and (900 <= (_tw_now_ui.hour * 100 + _tw_now_ui.minute) <= 1335)
 )
 auto_refresh_10s = st.sidebar.toggle(
-    "🔄 盤中自動刷新（每 10 秒）",
+    f"🔄 盤中自動刷新（核心 {ui_refresh_sec}s／全池 {slow_track_ttl}s）",
     value=_default_auto_refresh,
     key="auto_refresh_10s_toggle",
     help="平日 09:00–13:35 預設自動開啟；盤後與假日預設關閉。僅局部更新看板、雷達與庫存監控，不干擾搜尋輸入與帳本編輯。",
@@ -3874,11 +3679,12 @@ enable_rebound_0050 = st.sidebar.toggle(
 if st.sidebar.button(
     "🗄️ 重載 200 檔歷史日線基期",
     width="stretch",
-    help="清除記憶體與當日磁碟快照，重新下載 200 檔歷史 K 線。",
+    help="清除記憶體與當日磁碟快照（含官方收盤與台指期快取），重新下載 200 檔歷史 K 線。",
 ):
     clear_disk_hist_cache()
     fetch_historical_base_data.clear()
-    fetch_realtime_quotes_cached.clear()
+    fetch_core_fast_cached.clear()
+    _clear_slow_quote_caches()
     _fetch_twse_taiex_eod_official.clear()
     _fetch_tpex_index_eod_official.clear()
     _fetch_all_official_eod_raw.clear()
@@ -3924,7 +3730,7 @@ if taiex_hist.empty:
 
 
 ### ==========================================================
-### 7. 觀察池篩選控制列（獨立於 10 秒自動輪詢外防止打字中斷）
+### 7. 觀察池篩選控制列（獨立於雙軌自動輪詢外防止打字中斷）
 ### ==========================================================
 flt_c1, flt_c2, flt_c3 = st.columns([2, 2, 2])
 kw_filter_val = flt_c1.text_input(
@@ -3999,7 +3805,7 @@ def detect_taiex_rebound_0050(taiex_df: pd.DataFrame, etf_df: pd.DataFrame) -> d
     }
 
 
-@st.fragment(run_every=10 if auto_refresh_10s else None)
+@st.fragment(run_every=ui_refresh_sec if auto_refresh_10s else None)
 def render_live_monitoring_fragment(
     kw_filter: str,
     sec_filter: str,
@@ -4017,32 +3823,75 @@ def render_live_monitoring_fragment(
             extra_codes_set.add(strip_suffix(tr["代號"]))
 
     (
-        live_map,
-        fetch_time,
+        slow_map,
+        slow_ts,
         quote_source,
-        live_active,
-        is_pre_open,
-        txf_info,
-        fugle_status,
-    ) = fetch_realtime_quotes_cached(
+        slow_pre_open,
+        slow_off_hours,
+        slow_diag,
+    ) = fetch_universe_slow_cached(
         tuple(sorted(extra_codes_set)),
-        fugle_key=fugle_api_key,
-        prefer_fugle=prefer_fugle_mode,
+        ttl_sec=slow_track_ttl,
+    )
+    (
+        fast_map,
+        fast_ts,
+        fast_pre_open,
+        fast_off_hours,
+        txf_info,
+        fast_diag,
+    ) = fetch_core_fast_cached(
+        tuple(sorted(held_codes_set)),
     )
 
-    with sidebar_fugle_status_box.container():
-        if prefer_fugle_mode and fugle_api_key:
-            st_code = fugle_status.get("code", 200)
-            if st_code == 403:
-                st.warning(
-                    "⚠️ 目前富果 Key 為 Basic 免費方案（無 Snapshot 權限），已自動切換證交所專線。"
-                )
-            elif st_code == 429:
-                st.info(
-                    "ℹ️ 富果端點短暫限流，缺漏標的已自動由證交所 MIS 補齊。"
-                )
-            elif st_code != 200:
-                st.caption(f"ℹ️ 富果狀態：{fugle_status.get('msg', f'HTTP {st_code}')}（已啟用備援補齊）")
+    is_pre_open = fast_pre_open or slow_pre_open
+    is_off_hours_merged = fast_off_hours and slow_off_hours
+
+    # 先載入慢軌全池報價，再以快軌結果逐檔透過 _is_newer_or_better_quote() 合併覆蓋
+    live_map = dict(slow_map)
+    for k_f, v_f in fast_map.items():
+        if _is_newer_or_better_quote(
+            live_map.get(k_f), v_f, is_off_hours=is_off_hours_merged
+        ):
+            live_map[k_f] = v_f
+
+    live_active = len(live_map) > 0 and (not is_off_hours_merged)
+    if is_pre_open:
+        quote_source = "盤前試撮時段（鎖定前一交易日收盤基準）"
+    elif live_active and quote_source == "證交所盤後／官方日收盤":
+        quote_source = "證交所／櫃買雙軌即時"
+
+    fetch_time = fast_ts if (live_active and fast_map) else slow_ts
+
+    fast_hit_cache = (st.session_state.get("_last_fast_ts") == fast_ts)
+    slow_hit_cache = (st.session_state.get("_last_slow_ts") == slow_ts)
+    st.session_state["_last_fast_ts"] = fast_ts
+    st.session_state["_last_slow_ts"] = slow_ts
+
+    with sidebar_perf_box.container():
+        with st.expander("⏱️ 雙軌耗時診斷", expanded=False):
+            fast_mode_lbl = "快取命中" if fast_hit_cache else "實際抓取"
+            slow_mode_lbl = "快取命中" if slow_hit_cache else "實際抓取"
+            st.caption(
+                f"**快軌**（TTL 5s｜{fast_mode_lbl}）
+"
+                f"- 時間：`{fast_ts}`
+"
+                f"- 命中：{fast_diag['hits']}/{fast_diag['targets']} 檔（請求 {fast_diag['reqs']} 次／重試 {fast_diag['retried']} 批）
+"
+                f"- 耗時：MIS `{fast_diag['mis_s']:.3f}s`｜TXF `{fast_diag['txf_s']:.3f}s`｜總計 `{fast_diag['total_s']:.3f}s`"
+            )
+            st.caption(
+                f"**慢軌**（TTL {slow_track_ttl}s｜{slow_mode_lbl}）
+"
+                f"- 時間：`{slow_ts}`
+"
+                f"- 命中：{slow_diag['hits']}/{slow_diag['targets']} 檔（請求 {slow_diag['reqs']} 次／重試 {slow_diag['retried']} 批）
+"
+                f"- 盤後補核：`{'是' if slow_diag.get('mis_core_checked') else '略過'}`
+"
+                f"- 耗時：MIS `{slow_diag['mis_s']:.3f}s`｜EOD `{slow_diag['eod_s']:.3f}s`｜總計 `{slow_diag['total_s']:.3f}s`"
+            )
 
     if "^TWII" not in live_map and not taiex_hist.empty:
         last_tx = taiex_hist.iloc[-1]
@@ -4359,7 +4208,7 @@ def render_live_monitoring_fragment(
         if live_active
         else f"🟡 {quote_source}"
     )
-    auto_badge = " ｜ 🔄 10秒自動輪詢中" if auto_refresh_10s else ""
+    auto_badge = f" ｜ 🔄 雙軌輪詢（核心 {ui_refresh_sec}s / 全池 {slow_track_ttl}s）" if auto_refresh_10s else ""
     missing_txt = (
         f" ｜ ⚠️ 暫缺：{', '.join(missing_list)}"
         if missing_list
@@ -4392,14 +4241,11 @@ def render_live_monitoring_fragment(
             width="stretch",
             type="primary",
             key="fast_refresh_btn",
+            help="僅清除快軌、慢軌即時報價與台指期盤中快取，保留盤後官方收盤與休市快取以加速刷新；若需強制重抓全市場官方基期請按左側重載按鈕。",
         ):
-            fetch_realtime_quotes_cached.clear()
-            _fetch_twse_taiex_eod_official.clear()
-            _fetch_tpex_index_eod_official.clear()
-            _fetch_all_official_eod_raw.clear()
-            _fetch_all_official_eod_safe.clear()
+            fetch_core_fast_cached.clear()
+            _clear_slow_quote_caches()
             _fetch_taifex_txf_active_cached.clear()
-            _fetch_taifex_txf_offhours_cached.clear()
             st.rerun()
 
     if held_ex_div_alerts:
@@ -4706,8 +4552,15 @@ def render_live_monitoring_fragment(
     _tw_info = f"{_tw_q.get('date', '-')} {_tw_q.get('time', '-')}（{_tw_q.get('source', '歷史備援')}）"
     _otc_info = f"{_otc_q.get('date', '-')} {_otc_q.get('time', '-')}（{_otc_q.get('source', '歷史/合成備援')}）"
     _e50_info = f"{_e50_px} {_e50_q.get('date', '-')} {_e50_q.get('time', '-')}（{_e50_q.get('source', '歷史備援')}）"
+    _fast_tag = "快取" if fast_hit_cache else "更新"
+    _slow_tag = "快取" if slow_hit_cache else "掃描"
     st.caption(
         f"🔎 核心報價核對｜加權：{_tw_info}｜櫃買：{_otc_info}｜0050：{_e50_info}"
+    )
+    st.caption(
+        f"⏱️ 雙軌排程狀態｜週期：核心 {ui_refresh_sec}s (TTL 5s) / 全池 {slow_track_ttl}s"
+        f"｜快軌更新：`{fast_ts}`（{_fast_tag} {fast_diag['total_s']:.2f}s）"
+        f"｜全池掃描：`{slow_ts}`（{_slow_tag} {slow_diag['total_s']:.2f}s）"
     )
     _tm_win = (
         f"{fresh_stats['min_time']} ~ {fresh_stats['max_time']}（中位 {fresh_stats['median_time']}）"
@@ -5069,7 +4922,7 @@ render_live_monitoring_fragment(
 
 
 ### ==========================================================
-### 9. 互動編輯與帳本工作區（獨立於 10 秒自動輪詢外，確保打字輸入零中斷）
+### 9. 互動編輯與帳本工作區（獨立於雙軌自動輪詢外，確保打字輸入零中斷）
 ### ==========================================================
 snap = st.session_state.get("live_snapshot")
 if not snap:
