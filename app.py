@@ -4889,135 +4889,135 @@ def render_live_monitoring_fragment(
             None,
         )
         if matched_t is None:
-                fb_stop = round_tw_tick(
-                    locked_stp if locked_stp > 0 else buy_p * 0.95,
-                    mode="floor",
-                )
-                live_c = (
-                    float(live_map[raw_code]["Close"])
-                    if raw_code in live_map and live_map[raw_code]["Close"] > 0
-                    else None
-                )
-                eval_px = live_c if live_c else buy_p
-                s_det = calc_sell_detail(raw_code, eval_px, shares)
-                net_pnl = s_det["net_proceeds"] - b_det["total_cost"]
-                net_roi = (
-                    (net_pnl / b_det["total_cost"] * 100)
-                    if b_det["total_cost"] > 0
-                    else 0.0
-                )
-                exit_results.append(
-                    {
-                        "代號": raw_code,
-                        "名稱": disp_name,
-                        "進場日期": entry_dt_str or "-",
-                        "持有股數": shares,
-                        "買進均價": round(buy_p, 2),
-                        "最新成交價": round(live_c, 2) if live_c else "-",
-                        "稅後未實現損益": (
-                            f"{net_pnl:+,} ({net_roi:+.2f}%)" if live_c else "-"
-                        ),
-                        "鎖定初始停損": fb_stop,
-                        "含稅損益兩平價": exact_be,
-                        "目前有效防守價": fb_stop,
-                        "尾盤決策指令(13:15)": "⚠️ 非觀察池標的（已抓即時市價），請核對均線",
-                    }
-                )
-                continue
-    
-                s_name, _ = STOCK_UNIVERSE[matched_t]
-                sdf = held_stock_dfs[matched_t]
-                sr = sdf.iloc[-1]
-                curr_c = float(sr["Close"])
-                ma20 = float(sr["MA20"])
-        
-                s_det = calc_sell_detail(raw_code, curr_c, shares)
-                net_pnl = s_det["net_proceeds"] - b_det["total_cost"]
-                net_roi = (
+            fb_stop = round_tw_tick(
+                locked_stp if locked_stp > 0 else buy_p * 0.95,
+                mode="floor",
+            )
+            live_c = (
+                float(live_map[raw_code]["Close"])
+                if raw_code in live_map and live_map[raw_code]["Close"] > 0
+                else None
+            )
+            eval_px = live_c if live_c else buy_p
+            s_det = calc_sell_detail(raw_code, eval_px, shares)
+            net_pnl = s_det["net_proceeds"] - b_det["total_cost"]
+            net_roi = (
                 (net_pnl / b_det["total_cost"] * 100)
                 if b_det["total_cost"] > 0
                 else 0.0
             )
-    
-        if locked_stp > 0:
-                init_stp = round_tw_tick(locked_stp, mode="floor")
-        else:
-                _, init_stp = compute_initial_stop_for_holding(
-                    raw_code,
-                    buy_p,
-                    entry_dt_str,
-                    held_stock_dfs,
-                    etf_df,
-                    stock_hist_dict=stock_hist_dict,
-                    live_map=live_map,
-                    prev_trade_date=prev_trade_date,
-                )
-    
-            # 修正進場當日最高價前視偏差：僅採計「進場日之後」的歷史日線最高價，進場當日僅以買進價與最新價評估
-                peak_p = max(buy_p, curr_c)
-                if entry_dt_str:
-                    try:
-                        entry_ts = pd.to_datetime(entry_dt_str)
-                        after_entry_df = sdf.loc[sdf.index > entry_ts]
-                        if not after_entry_df.empty:
-                            peak_p = max(
-                            peak_p,
-                            float(after_entry_df["High"].max()),
-                            float(after_entry_df["Close"].max()),
-                            )
-                    except Exception:
-                        pass
-    
-                rps = buy_p - init_stp
-                max_r = (peak_p - buy_p) / rps if rps > 0 else 0.0
-                be_price = max(
-                exact_be,
-                round_tw_tick(
-                    buy_p * CONFIG["breakeven_buffer"],
-                    mode="ceil",
-                ),
+            exit_results.append(
+                {
+                    "代號": raw_code,
+                    "名稱": disp_name,
+                    "進場日期": entry_dt_str or "-",
+                    "持有股數": shares,
+                    "買進均價": round(buy_p, 2),
+                    "最新成交價": round(live_c, 2) if live_c else "-",
+                    "稅後未實現損益": (
+                        f"{net_pnl:+,} ({net_roi:+.2f}%)" if live_c else "-"
+                    ),
+                    "鎖定初始停損": fb_stop,
+                    "含稅損益兩平價": exact_be,
+                    "目前有效防守價": fb_stop,
+                    "尾盤決策指令(13:15)": "⚠️ 非觀察池標的（已抓即時市價），請核對均線",
+                }
             )
-    
-            # v5.1 三階段全倉移動停利邏輯（高盈虧比定案版：不因 5MA/10MA 洗盤提前砍半）
-                if max_r >= 2.0:
-                    one_r_lock = round_tw_tick(buy_p + rps, mode="floor")
-                    ma20_floor = round_tw_tick(ma20, mode="floor")
-                    eff_defense = max(init_stp, be_price, one_r_lock, ma20_floor)
-                    if curr_c < eff_defense:
-                        action = (
-                            f"🚨 跌破 +2R 移動停利線（{eff_defense:.2f}｜20MA={ma20:.2f}）："
-                            f"13:15 全數賣出 {shares} 股"
-                        )
-                    else:
-                        action = (
-                            f"🟢 階段三｜+2R 主升段鎖利（最高 +{max_r:.2f}R）："
-                            f"全倉沿 20MA（{ma20:.2f}）續抱，有效防守 {eff_defense:.2f} 元"
-                        )
-                elif max_r >= 1.0:
-                    eff_defense = max(init_stp, be_price)
-                    if curr_c < eff_defense:
-                        action = (
-                            f"🚨 觸及 +1R 保本底線（{eff_defense:.2f}）："
-                            f"13:15 全數賣出 {shares} 股"
-                        )
-                    else:
-                        action = (
-                            f"🟡 階段二｜+1R 全倉保本（最高 +{max_r:.2f}R）："
-                            f"盤前掛 {eff_defense:.2f} 元保本智慧單，全倉續抱衝刺 +2R"
-                        )
-                else:
-                    eff_defense = init_stp
-                    if curr_c < init_stp:
-                        action = (
-                            f"🚨 觸發鎖定停損（跌破 {init_stp:.2f}）："
-                            f"13:15 全數賣出 {shares} 股"
-                        )
-                    else:
-                        action = (
-                            f"🛡️ 階段一｜初始防守（最高 +{max_r:.2f}R）："
-                            f"13:15 嚴守停損 {init_stp:.2f} 元（達 +1R 自動上移保本）"
-                        )
-    
+            continue
+
+        s_name, _ = STOCK_UNIVERSE[matched_t]
+        sdf = held_stock_dfs[matched_t]
+        sr = sdf.iloc[-1]
+        curr_c = float(sr["Close"])
+        ma20 = float(sr["MA20"])
+
+        s_det = calc_sell_detail(raw_code, curr_c, shares)
+        net_pnl = s_det["net_proceeds"] - b_det["total_cost"]
+        net_roi = (
+            (net_pnl / b_det["total_cost"] * 100)
+            if b_det["total_cost"] > 0
+            else 0.0
+        )
+
+        if locked_stp > 0:
+            init_stp = round_tw_tick(locked_stp, mode="floor")
+        else:
+            _, init_stp = compute_initial_stop_for_holding(
+                raw_code,
+                buy_p,
+                entry_dt_str,
+                held_stock_dfs,
+                etf_df,
+                stock_hist_dict=stock_hist_dict,
+                live_map=live_map,
+                prev_trade_date=prev_trade_date,
+            )
+
+        # 修正進場當日最高價前視偏差：僅採計「進場日之後」的歷史日線最高價，進場當日僅以買進價與最新價評估
+        peak_p = max(buy_p, curr_c)
+        if entry_dt_str:
+            try:
+                entry_ts = pd.to_datetime(entry_dt_str)
+                after_entry_df = sdf.loc[sdf.index > entry_ts]
+                if not after_entry_df.empty:
+                    peak_p = max(
+                        peak_p,
+                        float(after_entry_df["High"].max()),
+                        float(after_entry_df["Close"].max()),
+                    )
+            except Exception:
+                pass
+
+        rps = buy_p - init_stp
+        max_r = (peak_p - buy_p) / rps if rps > 0 else 0.0
+        be_price = max(
+            exact_be,
+            round_tw_tick(
+                buy_p * CONFIG["breakeven_buffer"],
+                mode="ceil",
+            ),
+        )
+
+        # v5.1 三階段全倉移動停利邏輯（高盈虧比定案版：不因 5MA/10MA 洗盤提前砍半）
+        if max_r >= 2.0:
+            one_r_lock = round_tw_tick(buy_p + rps, mode="floor")
+            ma20_floor = round_tw_tick(ma20, mode="floor")
+            eff_defense = max(init_stp, be_price, one_r_lock, ma20_floor)
+            if curr_c < eff_defense:
+                action = (
+                    f"🚨 跌破 +2R 移動停利線（{eff_defense:.2f}｜20MA={ma20:.2f}）："
+                    f"13:15 全數賣出 {shares} 股"
+                )
+            else:
+                action = (
+                    f"🟢 階段三｜+2R 主升段鎖利（最高 +{max_r:.2f}R）："
+                    f"全倉沿 20MA（{ma20:.2f}）續抱，有效防守 {eff_defense:.2f} 元"
+                )
+        elif max_r >= 1.0:
+            eff_defense = max(init_stp, be_price)
+            if curr_c < eff_defense:
+                action = (
+                    f"🚨 觸及 +1R 保本底線（{eff_defense:.2f}）："
+                    f"13:15 全數賣出 {shares} 股"
+                )
+            else:
+                action = (
+                    f"🟡 階段二｜+1R 全倉保本（最高 +{max_r:.2f}R）："
+                    f"盤前掛 {eff_defense:.2f} 元保本智慧單，全倉續抱衝刺 +2R"
+                )
+        else:
+            eff_defense = init_stp
+            if curr_c < init_stp:
+                action = (
+                    f"🚨 觸發鎖定停損（跌破 {init_stp:.2f}）："
+                    f"13:15 全數賣出 {shares} 股"
+                )
+            else:
+                action = (
+                    f"🛡️ 階段一｜初始防守（最高 +{max_r:.2f}R）："
+                    f"13:15 嚴守停損 {init_stp:.2f} 元（達 +1R 自動上移保本）"
+                )
+
         exit_results.append(
             {
                 "代號": raw_code,
