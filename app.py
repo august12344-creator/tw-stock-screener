@@ -3873,10 +3873,13 @@ def render_live_monitoring_fragment(
             fast_mode_lbl = "快取命中" if fast_hit_cache else "實際抓取"
             slow_mode_lbl = "快取命中" if slow_hit_cache else "實際抓取"
             st.caption(
-                f"**快軌**（TTL 5s｜{fast_mode_lbl}）
-                f"- 時間：`{fast_ts}`
-                f"- 命中：{fast_diag['hits']}/{fast_diag['targets']} 檔（請求 {fast_diag['reqs']} 次／重試 {fast_diag['retried']} 批）
-                f"- 耗時：MIS `{fast_diag['mis_s']:.3f}s`｜TXF `{fast_diag['txf_s']:.3f}s`｜總計 `{fast_diag['total_s']:.3f}s`"
+                f"**快軌** (TTL 5s | {fast_mode_lbl}) "
+                f"· 時間：`{fast_ts}` "
+                f"· 命中：{fast_diag['hits']}/{fast_diag['targets']} 檔"
+                f"（請求 {fast_diag['reqs']} 次／重試 {fast_diag['retried']} 批）"
+                f"· 耗時：MIS `{fast_diag['mis_s']:.3f}`s"
+                f"｜TXF `{fast_diag['txf_s']:.3f}`s"
+                f"｜總計 `{fast_diag['total_s']:.3f}`s"
             )
             st.caption(
                 f"**慢軌**（TTL {slow_track_ttl}s｜{slow_mode_lbl}）
