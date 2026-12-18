@@ -1660,6 +1660,13 @@ def fetch_historical_base_data():
     return result_pkg
 
 
+_REAL_TRADE_SOURCES = {
+    "MIS-成交",
+    "官方日收盤",
+    "MIS-指數參考",
+}
+
+
 def _quote_rank(q: dict) -> tuple:
     """報價優先級元組：(日期, 是否真實成交價, 時間HH:MM:SS, 是否有參考昨收)"""
     if not q:
