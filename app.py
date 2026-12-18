@@ -3882,11 +3882,10 @@ def render_live_monitoring_fragment(
                 f"｜總計 `{fast_diag['total_s']:.3f}`s"
             )
             st.caption(
-                f"**慢軌**（TTL {slow_track_ttl}s｜{slow_mode_lbl}）
-                f"- 時間：`{slow_ts}`
-                f"- 命中：{slow_diag['hits']}/{slow_diag['targets']} 檔（請求 {slow_diag['reqs']} 次／重試 {slow_diag['retried']} 批）
-                f"- 盤後補核：`{'是' if slow_diag.get('mis_core_checked') else '略過'}`
-                f"- 耗時：MIS `{slow_diag['mis_s']:.3f}s`｜EOD `{slow_diag['eod_s']:.3f}s`｜總計 `{slow_diag['total_s']:.3f}s`"
+                f"**慢軌** (TTL {slow_track_ttl}s | {slow_mode_lbl}) "
+                f"· 時間：`{slow_ts}` "
+                f"· 命中：{slow_diag['hits']}/{slow_diag['targets']} 檔"
+                f"· 耗時：`{slow_diag['total_s']:.3f}`s"
             )
 
     if "^TWII" not in live_map and not taiex_hist.empty:
