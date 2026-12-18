@@ -2388,13 +2388,13 @@ def fetch_historical_base_data():
 
 
 def _fetch_taifex_txf_front_month_raw() -> dict:
-    """抓取期交所台指期近月即時／收盤報價（以最大量鎖定近月合約＋週六凌晨交易日對齊）"""
+    """抓取期交所台指期近月即時／收盤報價（優先保留週末夜盤收盤、挑選最大量主力合約並對齊交易日）"""
     tw_now = datetime.datetime.now(TW_TZ)
     wd = tw_now.weekday()
     hhmm = tw_now.hour * 100 + tw_now.minute
 
     if (wd == 5 and hhmm > 505) or wd == 6 or (wd == 0 and hhmm < 840):
-        session_order = [("0", "收盤"), ("1", "夜盤")]
+        session_order = [("1", "夜盤收盤"), ("0", "日盤收盤")]
     elif 505 < hhmm < 840:
         session_order = [("1", "夜盤收盤"), ("0", "日盤")]
     elif 1346 <= hhmm < 1455:
@@ -2420,7 +2420,9 @@ def _fetch_taifex_txf_front_month_raw() -> dict:
         except Exception:
             return None
 
+    today_ts = pd.Timestamp(tw_now.date())
     sess = get_twse_session()
+
     for m_type, session_label in session_order:
         payload = {
             "MarketType": m_type,
@@ -2439,6 +2441,7 @@ def _fetch_taifex_txf_front_month_raw() -> dict:
                 continue
             quotes = resp.json().get("RtData", {}).get("QuoteList", [])
             candidates = []
+
             for q in quotes:
                 sym_id = str(q.get("SymbolID", "")).strip()
                 disp_name = str(q.get("DispCName", "")).strip()
@@ -2449,6 +2452,7 @@ def _fetch_taifex_txf_front_month_raw() -> dict:
                     or "現貨" in disp_name
                 ):
                     continue
+
                 last_px = _p_txf_num(q.get("CLastPrice"))
                 ref_px = _p_txf_num(q.get("CRefPrice"))
                 diff_px = _p_txf_num(q.get("CDiff"))
@@ -2457,23 +2461,34 @@ def _fetch_taifex_txf_front_month_raw() -> dict:
                 low_px = _p_txf_num(q.get("CLowPrice"))
                 vol_v = _p_txf_num(q.get("CTotalVolume")) or 0.0
 
-                if last_px is None and ref_px is not None:
-                    last_px = ref_px
+                # 夜盤嚴禁拿參考價（日盤價）冒充最後成交價；無有效成交價則跳過，讓外層自然退回日盤
+                if last_px is None or last_px <= 0:
+                    if m_type == "1":
+                        continue
+                    if ref_px is not None and ref_px > 0:
+                        last_px = ref_px
+
                 if diff_px is None and last_px is not None and ref_px is not None:
                     diff_px = last_px - ref_px
+
                 if last_px is not None and last_px > 0:
                     prev_y = (
                         ref_px
                         if (ref_px is not None and ref_px > 0)
                         else (round(last_px - diff_px, 2) if diff_px is not None else last_px)
                     )
-                    # 推算期交所對應交易日：週五夜盤(15:00後)與週六凌晨(00:00~05:05)皆歸屬下一營業日
-                    if (m_type == "1" and hhmm >= 1455) or (wd == 5 and hhmm <= 505):
-                        bar_dt = (pd.Timestamp(tw_now.date()) + pd.tseries.offsets.BDay(1)).strftime("%Y-%m-%d")
-                    elif wd >= 5:
-                        bar_dt = (pd.Timestamp(tw_now.date()) - pd.tseries.offsets.BDay(1)).strftime("%Y-%m-%d")
+                    # 區分夜盤(m_type="1")與日盤(m_type="0")推算期交所對應交易日
+                    if m_type == "1":
+                        if hhmm >= 1455 or wd in (5, 6):
+                            bar_dt = (today_ts + pd.tseries.offsets.BDay(1)).strftime("%Y-%m-%d")
+                        else:
+                            bar_dt = tw_now.strftime("%Y-%m-%d")
                     else:
-                        bar_dt = tw_now.strftime("%Y-%m-%d")
+                        if wd in (5, 6) or hhmm < 840:
+                            bar_dt = (today_ts - pd.tseries.offsets.BDay(1)).strftime("%Y-%m-%d")
+                        else:
+                            bar_dt = tw_now.strftime("%Y-%m-%d")
+
                     o_v = open_px or last_px
                     h_v = high_px or max(o_v, last_px)
                     l_v = low_px or min(o_v, last_px)
@@ -2491,15 +2506,15 @@ def _fetch_taifex_txf_front_month_raw() -> dict:
                                 "Low": min(l_v, last_px, o_v),
                                 "Close": last_px,
                                 "Prev_Close": prev_y,
-                                "has_ref": (prev_y > 0 and prev_y != last_px) or (ref_px is not None and ref_px > 0),
+                                "has_ref": (prev_y > 0 and prev_y != last_px)
+                                or (ref_px is not None and ref_px > 0),
                                 "Volume": vol_v,
                             },
                         )
                     )
+
             if candidates:
-                best_vol = max(c_it[0] for c_it in candidates)
-                if best_vol > 0:
-                    return next(c_it[1] for c_it in candidates if c_it[0] == best_vol)
+                candidates.sort(key=lambda item: (item[0] > 0, item[0]), reverse=True)
                 return candidates[0][1]
         except Exception:
             continue
@@ -2522,8 +2537,8 @@ def fetch_taifex_txf_front_month() -> dict:
     wd = tw_now.weekday()
     hhmm = tw_now.hour * 100 + tw_now.minute
     is_txf_live = (
-        (wd < 5 and (840 <= hhmm <= 1346 or hhmm >= 1455 or hhmm <= 505))
-        or (wd == 5 and hhmm <= 505)
+        (wd < 5 and (840 <= hhmm <= 1346 or hhmm >= 1455))
+        or (0 < wd <= 5 and hhmm <= 505)
     )
     return _fetch_taifex_txf_active_cached() if is_txf_live else _fetch_taifex_txf_offhours_cached()
 
