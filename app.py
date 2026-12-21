@@ -858,8 +858,174 @@ def _read_json_file(path: str):
     return default_cash, holdings, trade_history
 
 
+def _gh_get_config():
+    """讀取 Streamlit Secrets 中的 GitHub 雲端存檔設定；未設定時回傳 None"""
+    try:
+        token = str(st.secrets.get("GITHUB_TOKEN", "") or "").strip()
+        repo = str(st.secrets.get("GITHUB_REPO", "") or "").strip()
+        branch = str(st.secrets.get("GITHUB_BRANCH", "portfolio-data") or "portfolio-data").strip()
+    except Exception:
+        return None
+    if not token or not repo:
+        return None
+    repo = re.sub(r"^https?://github\.com/", "", repo).strip("/").removesuffix(".git")
+    return {"token": token, "repo": repo, "branch": branch or "portfolio-data"}
+
+
+def _gh_headers(token: str) -> dict:
+    return {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+
+
+def _gh_parse_payload_dict(data: dict):
+    if not isinstance(data, dict):
+        raise ValueError("JSON 頂層結構必須為物件 (dict)")
+    raw_cash = data.get("base_cash")
+    default_cash = int(float(raw_cash)) if raw_cash is not None else 306564
+    raw_holdings = data.get("holdings")
+    if raw_holdings is None:
+        raw_holdings = []
+    if not isinstance(raw_holdings, list):
+        raise ValueError("holdings 欄位格式異常（非陣列）")
+    holdings = []
+    for item in raw_holdings:
+        if not isinstance(item, dict):
+            continue
+        norm = normalize_holding_record(item)
+        if norm["代號"] and norm["買進均價"] > 0 and norm["目前持有股數"] > 0:
+            holdings.append(norm)
+    raw_hist = data.get("trade_history")
+    if raw_hist is None:
+        raw_hist = []
+    if not isinstance(raw_hist, list):
+        raise ValueError("trade_history 欄位格式異常（非陣列）")
+    trade_history = [
+        normalize_trade_record(tr) for tr in raw_hist if isinstance(tr, dict)
+    ]
+    return default_cash, holdings, trade_history
+
+
+def _gh_read_file(cfg: dict):
+    import base64
+
+    url = (
+        f"https://api.github.com/repos/{cfg['repo']}/contents/"
+        f"portfolio_data.json?ref={cfg['branch']}"
+    )
+    resp = requests.get(url, headers=_gh_headers(cfg["token"]), timeout=10)
+    if resp.status_code == 404:
+        return None, ""
+    if resp.status_code != 200:
+        raise RuntimeError(f"GitHub 讀取失敗 HTTP {resp.status_code}: {resp.text[:200]}")
+    body = resp.json()
+    raw_bytes = base64.b64decode(body.get("content", ""))
+    data = json.loads(raw_bytes.decode("utf-8-sig"))
+    return _gh_parse_payload_dict(data), str(body.get("sha", ""))
+
+
+def _gh_ensure_branch(cfg: dict):
+    hdrs = _gh_headers(cfg["token"])
+    ref_url = f"https://api.github.com/repos/{cfg['repo']}/git/ref/heads/{cfg['branch']}"
+    r_chk = requests.get(ref_url, headers=hdrs, timeout=10)
+    if r_chk.status_code == 200:
+        return
+    if r_chk.status_code != 404:
+        raise RuntimeError(f"GitHub 分支檢查失敗 HTTP {r_chk.status_code}: {r_chk.text[:200]}")
+    r_repo = requests.get(f"https://api.github.com/repos/{cfg['repo']}", headers=hdrs, timeout=10)
+    if r_repo.status_code != 200:
+        raise RuntimeError(f"GitHub 倉庫讀取失敗 HTTP {r_repo.status_code}: {r_repo.text[:200]}")
+    default_branch = r_repo.json().get("default_branch", "main")
+    r_base = requests.get(
+        f"https://api.github.com/repos/{cfg['repo']}/git/ref/heads/{default_branch}",
+        headers=hdrs,
+        timeout=10,
+    )
+    if r_base.status_code != 200:
+        raise RuntimeError(f"GitHub 預設分支讀取失敗 HTTP {r_base.status_code}: {r_base.text[:200]}")
+    base_sha = r_base.json()["object"]["sha"]
+    r_new = requests.post(
+        f"https://api.github.com/repos/{cfg['repo']}/git/refs",
+        headers=hdrs,
+        json={"ref": f"refs/heads/{cfg['branch']}", "sha": base_sha},
+        timeout=10,
+    )
+    if r_new.status_code not in (200, 201, 422):
+        raise RuntimeError(f"GitHub 建立存檔分支失敗 HTTP {r_new.status_code}: {r_new.text[:200]}")
+
+
+def _gh_write_file(cfg: dict, payload: dict):
+    import base64
+
+    _gh_ensure_branch(cfg)
+    hdrs = _gh_headers(cfg["token"])
+    base_url = f"https://api.github.com/repos/{cfg['repo']}/contents/portfolio_data.json"
+    content_b64 = base64.b64encode(
+        json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
+    ).decode("ascii")
+    msg = f"Update portfolio_data {payload.get('updated_at', '')}"
+
+    for _attempt in range(2):
+        r_get = requests.get(
+            f"{base_url}?ref={cfg['branch']}",
+            headers=hdrs,
+            timeout=10,
+        )
+        sha = ""
+        if r_get.status_code == 200:
+            sha = str(r_get.json().get("sha", ""))
+        elif r_get.status_code != 404:
+            raise RuntimeError(f"GitHub 取得檔案版本失敗 HTTP {r_get.status_code}: {r_get.text[:200]}")
+
+        body = {
+            "message": msg,
+            "content": content_b64,
+            "branch": cfg["branch"],
+        }
+        if sha:
+            body["sha"] = sha
+        r_put = requests.put(base_url, headers=hdrs, json=body, timeout=12)
+        if r_put.status_code in (200, 201):
+            st.session_state["_gh_file_sha"] = str(
+                r_put.json().get("content", {}).get("sha", "")
+            )
+            return
+        if r_put.status_code == 409 and _attempt == 0:
+            continue
+        raise RuntimeError(f"GitHub 寫入失敗 HTTP {r_put.status_code}: {r_put.text[:200]}")
+
+
+def _state_signature(base_cash: int, holdings: list, trade_history: list) -> str:
+    body = {
+        "base_cash": int(base_cash),
+        "holdings": [normalize_holding_record(h) for h in holdings],
+        "trade_history": [normalize_trade_record(tr) for tr in trade_history],
+    }
+    raw = json.dumps(body, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
 def load_saved_state():
-    """讀取失敗或偵測到跨目錄存檔時拒絕靜默吞錯，標記 _data_load_ok=False 鎖定寫入保護"""
+    """優先自 GitHub 獨立存檔分支讀取；未設定 Secrets 時讀取本地 portfolio_data.json"""
+    gh_cfg = _gh_get_config()
+    if gh_cfg:
+        try:
+            res, sha = _gh_read_file(gh_cfg)
+            if res is not None:
+                st.session_state["_gh_file_sha"] = sha
+                st.session_state["_gh_last_saved_sig"] = _state_signature(*res)
+                st.session_state["_data_load_ok"] = True
+                st.session_state["_data_load_err"] = ""
+                st.session_state["_data_path_notice"] = ""
+                return res
+        except Exception as exc:
+            st.session_state["_data_load_ok"] = False
+            st.session_state["_data_load_err"] = f"{type(exc).__name__}: {exc}"
+            st.session_state["_data_path_notice"] = ""
+            return 306564, [], []
+
     cwd_data = os.path.abspath("portfolio_data.json")
     abs_data = os.path.abspath(DATA_FILE)
     if not os.path.exists(DATA_FILE):
@@ -879,6 +1045,7 @@ def load_saved_state():
         return 306564, [], []
     try:
         res = _read_json_file(DATA_FILE)
+        st.session_state["_gh_last_saved_sig"] = _state_signature(*res)
         st.session_state["_data_load_ok"] = True
         st.session_state["_data_load_err"] = ""
         st.session_state["_data_path_notice"] = (
@@ -899,20 +1066,20 @@ def persist_state(
     holdings: list,
     trade_history: list,
     allow_clear: bool = False,
-) -> bool:
-    # 讀檔曾失敗或跨目錄路徑異常時，禁止覆寫原檔
+):
     if not st.session_state.get("_data_load_ok", True):
         _load_err = st.session_state.get("_data_load_err", "")
         st.error(
             f"⛔ 偵測到先前讀取 portfolio_data.json 失敗或路徑異常（{_load_err}），"
             "已阻止自動存檔以避免清空歷史紀錄。"
         )
-        return False
+        return
 
+    clean_holdings = [normalize_holding_record(h) for h in holdings]
     clean_history = [normalize_trade_record(tr) for tr in trade_history]
+    gh_cfg = _gh_get_config()
 
-    # 原檔仍有交易紀錄時，攔截未授權的空陣列覆寫
-    if not allow_clear and not clean_history and os.path.exists(DATA_FILE):
+    if not allow_clear and not clean_history and not gh_cfg and os.path.exists(DATA_FILE):
         try:
             with open(DATA_FILE, "r", encoding="utf-8-sig") as f:
                 old_data = json.load(f)
@@ -924,27 +1091,48 @@ def persist_state(
                 st.error(
                     "⛔ 已攔截寫入空交易紀錄的動作（原檔仍有歷史紀錄），請先檢查程式碼或 backups/ 備份。"
                 )
-                return False
+                return
         except Exception:
             st.error("⛔ 無法讀取原 portfolio_data.json 進行核對，已中止覆寫。")
-            return False
+            return
 
-    _backup_data_file()
+    sig = _state_signature(base_cash, clean_holdings, clean_history)
     payload = {
         "base_cash": int(base_cash),
-        "holdings": [normalize_holding_record(h) for h in holdings],
+        "holdings": clean_holdings,
         "trade_history": clean_history,
         "updated_at": datetime.datetime.now(TW_TZ).strftime("%Y-%m-%d %H:%M:%S"),
     }
+
+    _backup_data_file()
     try:
         tmp_path = f"{DATA_FILE}.tmp"
         with open(tmp_path, "w", encoding="utf-8") as f:
             json.dump(payload, f, ensure_ascii=False, indent=2)
         os.replace(tmp_path, DATA_FILE)
-        return True
     except Exception as exc:
-        st.error(f"⛔ 寫入 portfolio_data.json 失敗：{type(exc).__name__}: {exc}")
-        return False
+        st.error(f"⛔ 寫入本地 portfolio_data.json 失敗：{type(exc).__name__}: {exc}")
+
+    if gh_cfg:
+        if sig == st.session_state.get("_gh_last_saved_sig", ""):
+            return
+        if not allow_clear and not clean_history:
+            try:
+                _old_res, _ = _gh_read_file(gh_cfg)
+                if _old_res and len(_old_res[2]) > 0:
+                    st.error("⛔ 已攔截寫入空交易紀錄至 GitHub（雲端仍有歷史紀錄）。")
+                    return
+            except Exception as exc:
+                st.error(f"⛔ 無法核對 GitHub 舊存檔，已中止覆寫：{type(exc).__name__}: {exc}")
+                return
+        try:
+            _gh_write_file(gh_cfg, payload)
+            st.session_state["_gh_last_saved_sig"] = sig
+            st.toast("☁️ 已永久同步至 GitHub 雲端存檔", icon="✅")
+        except Exception as exc:
+            st.error(f"⛔ GitHub 雲端存檔失敗：{type(exc).__name__}: {exc}")
+    else:
+        st.session_state["_gh_last_saved_sig"] = sig
 
 def _sync_base_cash_from_widget():
     old_val = int(st.session_state.get("saved_base_cash", 0))
@@ -4898,30 +5086,81 @@ def render_live_monitoring_fragment(
         )
 
     if exit_results:
-        df_exit = pd.DataFrame(exit_results)
+        import html as _html
 
-        def _highlight_exit_row(row):
-            cmd = str(row.get("尾盤決策指令(13:15)", ""))
-            if "🚨" in cmd:
-                return ["background-color: rgba(239, 68, 68, 0.16)"] * len(row)
-            if "🟡" in cmd:
-                return ["background-color: rgba(245, 158, 11, 0.16)"] * len(row)
-            return [""] * len(row)
+        _price_cols = {
+            "買進均價",
+            "最新成交價",
+            "鎖定初始停損",
+            "含稅損益兩平價",
+            "目前有效防守價",
+        }
+        _cols = list(exit_results[0].keys())
+        _th_cells = []
+        for _c in _cols:
+            _th_cls = (
+                "exit-col-action"
+                if "指令" in str(_c)
+                else ("exit-col-left" if _c in ("代號", "名稱", "進場日期") else "exit-col-num")
+            )
+            _th_cells.append(f'<th class="{_th_cls}">{_html.escape(str(_c))}</th>')
+        _thead = "".join(_th_cells)
 
-        styled_exit = df_exit.style.apply(_highlight_exit_row, axis=1).format(
-            {
-                "買進均價": "{:.2f}",
-                "鎖定初始停損": "{:.2f}",
-                "含稅損益兩平價": "{:.2f}",
-                "目前有效防守價": "{:.2f}",
-            }
+        _tbody_rows = []
+        for _row in exit_results:
+            _act_txt = str(_row.get("尾盤決策指令(13:15)", ""))
+            if "🚨" in _act_txt or "跌破" in _act_txt or "觸及" in _act_txt:
+                _row_cls = "exit-row-danger"
+            elif "階段二" in _act_txt or "🟡" in _act_txt:
+                _row_cls = "exit-row-warn"
+            else:
+                _row_cls = "exit-row-normal"
+            _tds = []
+            for _c in _cols:
+                _v = _row.get(_c, "-")
+                if _c in _price_cols:
+                    try:
+                        _fv = float(_v)
+                        _txt = f"{_fv:.2f}" if math.isfinite(_fv) else "-"
+                    except Exception:
+                        _txt = "-" if _v is None else str(_v)
+                elif _c == "持有股數":
+                    try:
+                        _txt = f"{int(round(float(_v))):,}"
+                    except Exception:
+                        _txt = str(_v)
+                else:
+                    _txt = "-" if _v is None else str(_v)
+                _td_cls = (
+                    "exit-col-action"
+                    if "指令" in str(_c)
+                    else ("exit-col-left" if _c in ("代號", "名稱", "進場日期") else "exit-col-num")
+                )
+                _tds.append(f'<td class="{_td_cls}">{_html.escape(_txt)}</td>')
+            _row_html = "".join(_tds)
+            _tbody_rows.append(f'<tr class="{_row_cls}">{_row_html}</tr>')
+
+        _tbody_html = "".join(_tbody_rows)
+        _table_html = (
+            "<style>"
+            ".exit-wrap{width:100%;overflow-x:auto;border:1px solid #35322c;border-radius:8px;margin:4px 0 8px 0;background:#111110;}"
+            ".exit-tbl{width:100%;border-collapse:collapse;font-size:13.5px;line-height:1.45;color:#f3f4f6;}"
+            ".exit-tbl th{background:#23211e;color:#d1d5db;font-weight:600;padding:9px 10px;border-bottom:1px solid #3f3b34;text-align:center;white-space:nowrap;}"
+            ".exit-tbl th.exit-col-action{text-align:left;}"
+            ".exit-tbl td{padding:9px 10px;border-bottom:1px solid #2b2925;vertical-align:middle;}"
+            ".exit-col-left{text-align:left;white-space:nowrap;}"
+            ".exit-col-num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums;}"
+            ".exit-col-action{text-align:left;white-space:normal;word-break:break-word;min-width:260px;}"
+            ".exit-row-normal{background:#121210;}"
+            ".exit-row-warn{background:rgba(180,120,20,0.16);}"
+            ".exit-row-danger{background:rgba(200,50,50,0.20);}"
+            "</style>"
+            '<div class="exit-wrap"><table class="exit-tbl">'
+            f"<thead><tr>{_thead}</tr></thead>"
+            f"<tbody>{_tbody_html}</tbody>"
+            "</table></div>"
         )
-        st.dataframe(
-            styled_exit,
-            width="stretch",
-            hide_index=True,
-            key="df_stage3_exit",
-        )
+        st.markdown(_table_html, unsafe_allow_html=True)
     else:
         st.info("目前帳戶空手，尚無持有部位需要出場檢核。")
 
