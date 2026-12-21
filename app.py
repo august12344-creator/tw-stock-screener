@@ -5444,77 +5444,13 @@ with tab2:
             key="df_tab2_unrealized",
         )
 
-    if st.session_state["saved_holdings"]:
-        with st.expander("🗑️ 直接刪除目前庫存（移除殘留持股）", expanded=False):
-            _h_list = list(st.session_state["saved_holdings"])
-            _h_opts = list(range(len(_h_list)))
-
-            def _fmt_hold_row(i: int) -> str:
-                h = _h_list[i]
-                _c = str(h.get("代號", ""))
-                _nm = str(h.get("名稱", "")).strip() or resolve_stock_name(
-                    _c, live_map
-                )
-                return (
-                    f"{_c} {_nm}｜進場 {h.get('進場日期', '-')}｜"
-                    f"{int(h.get('目前持有股數', 0)):,} 股｜均價 {float(h.get('買進均價', 0.0)):.2f}"
-                )
-
-            _del_h_idx = st.selectbox(
-                "選擇要刪除的庫存股票",
-                options=_h_opts,
-                format_func=_fmt_hold_row,
-                key=f"sel_delete_hold_idx_{len(_h_list)}",
-            )
-            _hc1, _hc2 = st.columns([1, 1])
-            with _hc1:
-                if st.button(
-                    "🗑️ 刪除選取的這一檔庫存",
-                    type="primary",
-                    width="stretch",
-                    key="btn_delete_one_holding",
-                ):
-                    _new_holdings = [
-                        _h for _j, _h in enumerate(_h_list) if _j != _del_h_idx
-                    ]
-                    _ok = persist_state(
-                        st.session_state["saved_base_cash"],
-                        _new_holdings,
-                        st.session_state["trade_history"],
-                        allow_clear=True,
-                    )
-                    if _ok is not False:
-                        st.session_state["saved_holdings"] = _new_holdings
-                        st.success("已刪除該檔庫存並更新存檔。")
-                        st.rerun()
-            with _hc2:
-                _confirm_clear_h = st.checkbox(
-                    "我確定要清空全部庫存",
-                    key=f"chk_confirm_clear_h_{len(_h_list)}",
-                )
-                if st.button(
-                    "🧹 清空全部庫存",
-                    disabled=not _confirm_clear_h,
-                    width="stretch",
-                    key="btn_clear_all_holdings",
-                ):
-                    _ok = persist_state(
-                        st.session_state["saved_base_cash"],
-                        [],
-                        st.session_state["trade_history"],
-                        allow_clear=True,
-                    )
-                    if _ok is not False:
-                        st.session_state["saved_holdings"] = []
-                        st.success("已清空全部庫存並更新存檔。")
-                        st.rerun()
-
     st.markdown("##### 🧾 歷史買賣交割帳本")
-    if st.session_state["trade_history"]:
-        _norm_hist = [
-            normalize_trade_record(tr)
-            for tr in st.session_state["trade_history"]
-        ]
+    _norm_hist = [
+        normalize_trade_record(tr)
+        for tr in st.session_state["trade_history"]
+        if isinstance(tr, dict)
+    ]
+    if _norm_hist:
         df_hist = pd.DataFrame(_norm_hist)
         df_hist.insert(0, "編號", range(1, len(df_hist) + 1))
         st.dataframe(
@@ -5539,36 +5475,35 @@ with tab2:
             },
             key="df_tab2_history",
         )
+    else:
+        st.info("尚無歷史買賣交易紀錄。")
 
-        with st.expander("🗑️ 刪除已輸入的交易明細", expanded=False):
-            _del_options = list(range(len(_norm_hist)))
+    _h_cnt = len(st.session_state["saved_holdings"])
+    if _norm_hist or _h_cnt > 0:
+        with st.expander("🗑️ 一鍵刪除（庫存＋交易明細同時消失）", expanded=True):
+            if _norm_hist:
+                _del_options = list(range(len(_norm_hist)))
 
-            def _fmt_hist_row(i: int) -> str:
-                r = _norm_hist[i]
-                return (
-                    f"#{i + 1}｜{r.get('交易日期', '')}｜{r.get('類別', '')}｜"
-                    f"{r.get('代號', '')} {r.get('名稱', '')}｜"
-                    f"{int(r.get('股數', 0)):,} 股 @ {float(r.get('成交均價', 0.0)):.2f}"
+                def _fmt_hist_row(i: int) -> str:
+                    r = _norm_hist[i]
+                    return (
+                        f"#{i + 1}｜{r.get('交易日期', '')}｜{r.get('類別', '')}｜"
+                        f"{r.get('代號', '')} {r.get('名稱', '')}｜"
+                        f"{int(r.get('股數', 0)):,} 股 @ {float(r.get('成交均價', 0.0)):.2f}"
+                    )
+
+                _del_idx = st.selectbox(
+                    "選取要刪除的單筆交易（預設最新一筆）",
+                    options=_del_options,
+                    index=len(_del_options) - 1,
+                    format_func=_fmt_hist_row,
+                    key=f"sel_oneclick_del_trade_{len(_norm_hist)}",
                 )
-
-            _del_idx = st.selectbox(
-                "選擇要刪除的交易明細",
-                options=_del_options,
-                format_func=_fmt_hist_row,
-                key=f"sel_delete_trade_idx_{len(_norm_hist)}",
-            )
-            _sync_holding_on_del = st.checkbox(
-                "刪除時同步更新「目前持有庫存」（扣回買進／還原賣出）",
-                value=True,
-                key="chk_sync_holding_on_del",
-            )
-            _dc1, _dc2 = st.columns([1, 1])
-            with _dc1:
                 if st.button(
-                    "🗑️ 刪除選取的這一筆",
+                    "🗑️ 一鍵刪除此筆（交易明細＋對應庫存同時消失）",
                     type="primary",
                     width="stretch",
-                    key="btn_delete_one_trade",
+                    key="btn_oneclick_del_trade",
                 ):
                     _target_tr = _norm_hist[_del_idx]
                     _new_hist = [
@@ -5577,79 +5512,87 @@ with tab2:
                         if _j != _del_idx
                     ]
                     _new_holdings = [
-                        dict(_h) for _h in st.session_state["saved_holdings"]
+                        normalize_holding_record(_h)
+                        for _h in st.session_state["saved_holdings"]
                     ]
-                    if _sync_holding_on_del:
-                        _tr_code = strip_suffix(_target_tr.get("代號", ""))
-                        _tr_side = str(_target_tr.get("類別", "")).strip()
-                        _tr_sh = int(_target_tr.get("股數", 0) or 0)
-                        _tr_px = float(_target_tr.get("成交均價", 0.0) or 0.0)
-                        _tr_dt = str(_target_tr.get("交易日期", "")).strip()
-                        _tr_nm = str(
-                            _target_tr.get("名稱", "")
-                        ).strip() or resolve_stock_name(_tr_code, live_map)
-                        _tr_cost = int(_target_tr.get("買進成本", 0) or 0)
-                        _match_i = next(
-                            (
-                                _k
-                                for _k, _h in enumerate(_new_holdings)
-                                if strip_suffix(_h.get("代號", "")) == _tr_code
-                            ),
-                            None,
+                    _tr_code = strip_suffix(_target_tr.get("代號", ""))
+                    _tr_side = str(_target_tr.get("類別", "")).strip()
+                    _tr_sh = int(round(float(_target_tr.get("股數", 0) or 0)))
+                    _tr_px = float(_target_tr.get("成交均價", 0.0) or 0.0)
+                    _tr_dt = str(_target_tr.get("交易日期", "")).strip()
+                    _tr_nm = str(
+                        _target_tr.get("名稱", "")
+                    ).strip() or resolve_stock_name(_tr_code, live_map)
+                    _tr_cost = int(
+                        round(float(_target_tr.get("買進成本", 0) or 0))
+                    )
+                    _match_i = next(
+                        (
+                            _k
+                            for _k, _h in enumerate(_new_holdings)
+                            if strip_suffix(_h.get("代號", "")) == _tr_code
+                        ),
+                        None,
+                    )
+                    if _tr_side == "買進" and _match_i is not None and _tr_sh > 0:
+                        _cur_h = _new_holdings[_match_i]
+                        _cur_sh = int(
+                            round(float(_cur_h.get("目前持有股數", 0) or 0))
                         )
-                        if (
-                            _tr_side == "買進"
-                            and _match_i is not None
-                            and _tr_sh > 0
-                        ):
+                        _cur_px = float(_cur_h.get("買進均價", 0.0) or 0.0)
+                        _rem_sh = _cur_sh - _tr_sh
+                        if _rem_sh <= 0:
+                            _new_holdings.pop(_match_i)
+                        else:
+                            _rem_val = _cur_sh * _cur_px - _tr_sh * _tr_px
+                            _cur_h["目前持有股數"] = _rem_sh
+                            if _rem_val > 0:
+                                _cur_h["買進均價"] = round(
+                                    _rem_val / _rem_sh, 4
+                                )
+                            _rem_buys = [
+                                _r
+                                for _r in _new_hist
+                                if strip_suffix(_r.get("代號", "")) == _tr_code
+                                and str(_r.get("類別", "")).strip() == "買進"
+                            ]
+                            if _rem_buys:
+                                _cur_h["進場日期"] = str(
+                                    _rem_buys[-1].get(
+                                        "交易日期", _cur_h.get("進場日期", "")
+                                    )
+                                ).strip()
+                    elif _tr_side == "賣出" and _tr_sh > 0:
+                        _est_buy_px = _tr_px
+                        if _tr_cost > 0:
+                            _est_buy_px = round(
+                                (_tr_cost / _tr_sh)
+                                / (1.0 + CONFIG["fee_rate"]),
+                                4,
+                            )
+                        if _match_i is not None:
                             _cur_h = _new_holdings[_match_i]
-                            _cur_sh = int(_cur_h.get("目前持有股數", 0) or 0)
+                            _cur_sh = int(
+                                round(float(_cur_h.get("目前持有股數", 0) or 0))
+                            )
                             _cur_px = float(_cur_h.get("買進均價", 0.0) or 0.0)
-                            _rem_sh = _cur_sh - _tr_sh
-                            if _rem_sh <= 0:
-                                _new_holdings.pop(_match_i)
-                            else:
-                                _rem_val = (
-                                    _cur_sh * _cur_px - _tr_sh * _tr_px
+                            _cur_h["目前持有股數"] = _cur_sh + _tr_sh
+                            if _cur_px <= 0 and _est_buy_px > 0:
+                                _cur_h["買進均價"] = _est_buy_px
+                        else:
+                            _new_holdings.append(
+                                normalize_holding_record(
+                                    {
+                                        "代號": _tr_code,
+                                        "名稱": _tr_nm,
+                                        "進場日期": _tr_dt,
+                                        "買進均價": _est_buy_px,
+                                        "目前持有股數": _tr_sh,
+                                        "初始停損價": 0.0,
+                                        "已減碼": False,
+                                    }
                                 )
-                                _cur_h["目前持有股數"] = _rem_sh
-                                if _rem_val > 0:
-                                    _cur_h["買進均價"] = round(
-                                        _rem_val / _rem_sh, 4
-                                    )
-                        elif _tr_side == "賣出" and _tr_sh > 0:
-                            _est_buy_px = _tr_px
-                            if _tr_cost > 0:
-                                _est_buy_px = round(
-                                    (_tr_cost / _tr_sh)
-                                    / (1.0 + CONFIG["fee_rate"]),
-                                    4,
-                                )
-                            if _match_i is not None:
-                                _cur_h = _new_holdings[_match_i]
-                                _cur_sh = int(
-                                    _cur_h.get("目前持有股數", 0) or 0
-                                )
-                                _cur_px = float(
-                                    _cur_h.get("買進均價", 0.0) or 0.0
-                                )
-                                _cur_h["目前持有股數"] = _cur_sh + _tr_sh
-                                if _cur_px <= 0 and _est_buy_px > 0:
-                                    _cur_h["買進均價"] = _est_buy_px
-                            else:
-                                _new_holdings.append(
-                                    normalize_holding_record(
-                                        {
-                                            "代號": _tr_code,
-                                            "名稱": _tr_nm,
-                                            "進場日期": _tr_dt,
-                                            "買進均價": _est_buy_px,
-                                            "目前持有股數": _tr_sh,
-                                            "初始停損價": 0.0,
-                                            "已減碼": False,
-                                        }
-                                    )
-                                )
+                            )
                     _ok = persist_state(
                         st.session_state["saved_base_cash"],
                         _new_holdings,
@@ -5659,41 +5602,85 @@ with tab2:
                     if _ok is not False:
                         st.session_state["saved_holdings"] = _new_holdings
                         st.session_state["trade_history"] = _new_hist
-                        st.success("已刪除該筆交易明細並同步更新庫存與存檔。")
                         st.rerun()
-            with _dc2:
-                _confirm_clear = st.checkbox(
-                    "我確定要清空全部交易明細",
-                    key=f"chk_confirm_clear_{len(_norm_hist)}",
-                )
-                _clear_holdings_too = st.checkbox(
-                    "同時清空目前持有庫存",
-                    value=True,
-                    key=f"chk_clear_holdings_too_{len(_norm_hist)}",
+
+            if _h_cnt > 0:
+                st.markdown("---")
+                _h_list = [
+                    normalize_holding_record(_h)
+                    for _h in st.session_state["saved_holdings"]
+                ]
+                _h_opts = list(range(len(_h_list)))
+
+                def _fmt_hold_row(i: int) -> str:
+                    h = _h_list[i]
+                    _c = strip_suffix(h.get("代號", ""))
+                    _nm = str(h.get("名稱", "")).strip() or resolve_stock_name(
+                        _c, live_map
+                    )
+                    return (
+                        f"{_c} {_nm}｜進場 {h.get('進場日期', '-')}｜"
+                        f"{int(h.get('目前持有股數', 0)):,} 股｜均價 {float(h.get('買進均價', 0.0)):.2f}"
+                    )
+
+                _del_h_idx = st.selectbox(
+                    "或直接選取庫存股票（刪除該檔庫存＋該檔全部明細）",
+                    options=_h_opts,
+                    format_func=_fmt_hold_row,
+                    key=f"sel_oneclick_del_hold_{len(_h_list)}",
                 )
                 if st.button(
-                    "🧹 清空全部交易明細",
-                    disabled=not _confirm_clear,
+                    "🗑️ 一鍵刪除此檔股票（庫存＋該檔全部明細同時消失）",
                     width="stretch",
-                    key="btn_clear_all_trades",
+                    key="btn_oneclick_del_holding_and_hist",
                 ):
-                    _new_holdings = (
-                        []
-                        if _clear_holdings_too
-                        else list(st.session_state["saved_holdings"])
+                    _target_h_code = strip_suffix(
+                        _h_list[_del_h_idx].get("代號", "")
                     )
+                    _new_holdings = [
+                        _h
+                        for _j, _h in enumerate(_h_list)
+                        if _j != _del_h_idx
+                    ]
+                    _new_hist = [
+                        _tr
+                        for _tr in _norm_hist
+                        if strip_suffix(_tr.get("代號", "")) != _target_h_code
+                    ]
                     _ok = persist_state(
                         st.session_state["saved_base_cash"],
                         _new_holdings,
-                        [],
+                        _new_hist,
                         allow_clear=True,
                     )
                     if _ok is not False:
                         st.session_state["saved_holdings"] = _new_holdings
-                        st.session_state["trade_history"] = []
-                        st.success("已清空全部交易明細並更新存檔。")
+                        st.session_state["trade_history"] = _new_hist
                         st.rerun()
 
+            st.markdown("---")
+            _confirm_clear_all = st.checkbox(
+                "我確定要清空全部（所有庫存＋所有交易明細）",
+                key=f"chk_oneclick_clear_all_{len(_norm_hist)}_{_h_cnt}",
+            )
+            if st.button(
+                "🧹 一鍵清空全部（庫存＋交易明細）",
+                disabled=not _confirm_clear_all,
+                width="stretch",
+                key="btn_oneclick_clear_all",
+            ):
+                _ok = persist_state(
+                    st.session_state["saved_base_cash"],
+                    [],
+                    [],
+                    allow_clear=True,
+                )
+                if _ok is not False:
+                    st.session_state["saved_holdings"] = []
+                    st.session_state["trade_history"] = []
+                    st.rerun()
+
+    if _norm_hist:
         csv_bytes = (
             df_hist.drop(columns=["編號"]).to_csv(index=False).encode("utf-8-sig")
         )
@@ -5703,8 +5690,6 @@ with tab2:
             file_name=f"tw_swing_ledger_{datetime.datetime.now(TW_TZ).strftime('%Y%m%d')}.csv",
             mime="text/csv",
         )
-    else:
-        st.info("尚無歷史買賣交易紀錄。")
 
 with tab_spec:
     render_stage_header(
