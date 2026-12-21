@@ -6841,10 +6841,9 @@ with tab1:
                 enable_rebound_0050=bool(enable_rebound_0050),
             )
             if not chk["ok"]:
-                err_md = "⛔ **此次買進登記已被風控規則阻擋（請修正後重送）**：
-" + "
-".join(
-                    f"- {e}" for e in chk["errors"]
+                err_md = (
+                    "⛔ **此次買進登記已被風控規則阻擋（請修正後重送）**：\n"
+                    + "\n".join(f"- {e}" for e in chk["errors"])
                 )
                 st.error(err_md)
             else:
