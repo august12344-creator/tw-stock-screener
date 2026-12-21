@@ -5446,14 +5446,17 @@ with tab2:
 
     st.markdown("##### 🧾 歷史買賣交割帳本")
     if st.session_state["trade_history"]:
-        df_hist = pd.DataFrame(
-            [normalize_trade_record(tr) for tr in st.session_state["trade_history"]]
-        )
+        _norm_hist = [
+            normalize_trade_record(tr) for tr in st.session_state["trade_history"]
+        ]
+        df_hist = pd.DataFrame(_norm_hist)
+        df_hist.insert(0, "編號", range(1, len(df_hist) + 1))
         st.dataframe(
             df_hist,
             width="stretch",
             hide_index=True,
             column_config={
+                "編號": st.column_config.NumberColumn("編號", format="%d"),
                 "成交均價": st.column_config.NumberColumn("成交均價", format="%.2f"),
                 "股數": st.column_config.NumberColumn("股數", format="%d"),
                 "成交價金": st.column_config.NumberColumn("成交價金", format="%d"),
@@ -5466,7 +5469,68 @@ with tab2:
             },
             key="df_tab2_history",
         )
-        csv_bytes = df_hist.to_csv(index=False).encode("utf-8-sig")
+
+        with st.expander("🗑️ 刪除已輸入的交易明細", expanded=False):
+            _del_options = list(range(len(_norm_hist)))
+
+            def _fmt_hist_row(i: int) -> str:
+                r = _norm_hist[i]
+                return (
+                    f"#{i + 1}｜{r.get('交易日期', '')}｜{r.get('類別', '')}｜"
+                    f"{r.get('代號', '')} {r.get('名稱', '')}｜"
+                    f"{int(r.get('股數', 0)):,} 股 @ {float(r.get('成交均價', 0.0)):.2f}"
+                )
+
+            _del_idx = st.selectbox(
+                "選擇要刪除的交易明細",
+                options=_del_options,
+                format_func=_fmt_hist_row,
+                key=f"sel_delete_trade_idx_{len(_norm_hist)}",
+            )
+            _dc1, _dc2 = st.columns([1, 1])
+            with _dc1:
+                if st.button(
+                    "🗑️ 刪除選取的這一筆",
+                    type="primary",
+                    width="stretch",
+                    key="btn_delete_one_trade",
+                ):
+                    _new_hist = [
+                        _tr for _j, _tr in enumerate(_norm_hist) if _j != _del_idx
+                    ]
+                    _ok = persist_state(
+                        st.session_state["saved_base_cash"],
+                        st.session_state["saved_holdings"],
+                        _new_hist,
+                        allow_clear=True,
+                    )
+                    if _ok is not False:
+                        st.session_state["trade_history"] = _new_hist
+                        st.success("已刪除該筆交易明細並更新存檔。")
+                        st.rerun()
+            with _dc2:
+                _confirm_clear = st.checkbox(
+                    "我確定要清空全部交易明細",
+                    key=f"chk_confirm_clear_{len(_norm_hist)}",
+                )
+                if st.button(
+                    "🧹 清空全部交易明細",
+                    disabled=not _confirm_clear,
+                    width="stretch",
+                    key="btn_clear_all_trades",
+                ):
+                    _ok = persist_state(
+                        st.session_state["saved_base_cash"],
+                        st.session_state["saved_holdings"],
+                        [],
+                        allow_clear=True,
+                    )
+                    if _ok is not False:
+                        st.session_state["trade_history"] = []
+                        st.success("已清空全部交易明細並更新存檔。")
+                        st.rerun()
+
+        csv_bytes = df_hist.drop(columns=["編號"]).to_csv(index=False).encode("utf-8-sig")
         st.download_button(
             "⬇️ 匯出交易帳本 CSV",
             data=csv_bytes,
