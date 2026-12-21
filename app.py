@@ -3881,7 +3881,7 @@ enable_rebound_0050 = st.sidebar.toggle(
 )
 
 if st.sidebar.button(
-    "🗄️ 重載 200 檔歷史日線基期",
+    "🗄️ 重載 201 檔歷史日線基期",
     width="stretch",
     help="清除記憶體與當日磁碟快照（含官方收盤與台指期快取），重新下載 200 檔歷史 K 線。",
 ):
